@@ -1,0 +1,488 @@
+<!--
+  lynkeus-prototype
+  id:      black-hole
+  title:   Schwarzschild black hole
+  sources: null geodesics via a = -(3/2) h² r / |r|⁵ in units rs = 1 (Schwarzschild photon orbit equation in Cartesian form);
+           thin-disk temperature shape T ∝ r^-3/4 (1 - sqrt(r_in/r))^1/4 (Shakura-Sunyaev / Page-Thorne);
+           blackbody colour fit after T. Helland; GM_sun IAU 2015 Resolution B3; c CODATA (exact);
+           Sgr A* mass 4.30e6 M_sun, 26,670 ly (GRAVITY 2022); M87* mass 6.5e9 M_sun, 53.5 Mly (EHT 2019)
+  approx:  geometric units rs = 1 in the shader (local frame, not SI); observer static at fixed radius;
+           disk infinitely thin, semi-transparent, no self-shadowing or radiative transfer;
+           displayed intensity uses g³ and a compressed temperature profile instead of g⁴ T⁴;
+           procedural starfield
+  date:    2026-10-19
+-->
+<title>Lynkeus Black Hole</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Archivo:wdth,wght@75..100,400..800&family=JetBrains+Mono:wght@400;600&display=swap">
+<style>
+/* Layout: full-bleed WebGL canvas with one glass control panel; single deliberate dark look (space). */
+:root {
+  color-scheme: dark;
+  --void: #04050a;
+  --panel: rgba(12, 13, 22, 0.78);
+  --ink: #ece7df;
+  --muted: #9a9486;
+  --line: rgba(255, 236, 210, 0.12);
+  --accent: #ffb04a;
+  --font-ui: "Archivo", "Segoe UI", system-ui, sans-serif;
+  --font-num: "JetBrains Mono", ui-monospace, Consolas, monospace;
+}
+html, body { height: 100%; }
+body { margin: 0; background: var(--void); color: var(--ink); font-family: var(--font-ui); overflow: hidden; }
+#view { position: fixed; inset: 0; width: 100%; height: 100%; display: block; touch-action: none; cursor: grab; }
+#view:active { cursor: grabbing; }
+.panel {
+  position: fixed; top: calc(16px + env(safe-area-inset-top, 0px)); left: calc(16px + env(safe-area-inset-left, 0px));
+  width: 320px; max-width: calc(100vw - 32px - env(safe-area-inset-left, 0px) - env(safe-area-inset-right, 0px));
+  max-height: calc(100% - 32px); overflow-y: auto;
+  background: var(--panel); backdrop-filter: blur(10px); -webkit-backdrop-filter: blur(10px);
+  border: 1px solid var(--line); border-radius: 10px; padding: 16px 16px 14px;
+  display: flex; flex-direction: column; gap: 12px; font-size: 13.5px; line-height: 1.45;
+}
+.eyebrow { font-size: 10.5px; letter-spacing: .16em; text-transform: uppercase; color: var(--accent); font-weight: 700; }
+h1 { margin: 2px 0 0; font-stretch: 78%; font-weight: 800; font-size: 26px; line-height: 1.02; text-wrap: balance; }
+.lede { margin: 0; color: var(--muted); }
+.panel-head { display: flex; justify-content: space-between; align-items: flex-start; gap: 8px; }
+.toggle-panel { display: none; font: 600 12px var(--font-ui); color: var(--ink); background: transparent; border: 1px solid var(--line); border-radius: 6px; padding: 4px 9px; cursor: pointer; }
+.group { display: flex; flex-direction: column; gap: 9px; border-top: 1px solid var(--line); padding-top: 12px; }
+.group-title { font-size: 10.5px; letter-spacing: .14em; text-transform: uppercase; color: var(--muted); font-weight: 700; }
+.ctl { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 2px 10px; align-items: center; }
+.ctl label { color: var(--ink); }
+.ctl output { font-family: var(--font-num); font-size: 12px; color: var(--accent); font-variant-numeric: tabular-nums; }
+.ctl input[type=range] { grid-column: 1 / -1; width: 100%; accent-color: var(--accent); margin: 0; }
+.row { display: flex; flex-wrap: wrap; gap: 6px 14px; }
+.check { display: inline-flex; gap: 7px; align-items: center; cursor: pointer; }
+.check input { accent-color: var(--accent); }
+select { font: inherit; color: var(--ink); background: rgba(255,255,255,0.05); border: 1px solid var(--line); border-radius: 6px; padding: 4px 6px; }
+dl.readouts { margin: 0; display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 4px 12px; }
+dl.readouts dt { color: var(--muted); }
+dl.readouts dd { margin: 0; font-family: var(--font-num); font-size: 12px; text-align: right; font-variant-numeric: tabular-nums; }
+.foot { color: var(--muted); font-size: 11.5px; font-family: var(--font-num); }
+input:focus-visible, select:focus-visible, button:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.err { position: fixed; inset: auto 16px 16px 16px; color: #ffd1c2; font-family: var(--font-num); font-size: 12px; }
+@media (max-width: 640px) {
+  .panel { top: auto; bottom: calc(12px + env(safe-area-inset-bottom, 0px)); left: calc(12px + env(safe-area-inset-left, 0px)); width: auto; right: calc(12px + env(safe-area-inset-right, 0px)); max-width: none; max-height: 52%; }
+  .toggle-panel { display: inline-block; }
+  .panel.collapsed .group, .panel.collapsed .lede { display: none; }
+}
+</style>
+
+<canvas id="view" aria-label="Ray-traced view of a black hole with an accretion disk"></canvas>
+
+<aside class="panel" id="panel">
+  <div class="panel-head">
+    <div>
+      <div class="eyebrow">Lynkeus · prototype · black-hole</div>
+      <h1>Schwarzschild black hole</h1>
+    </div>
+    <button class="toggle-panel" id="togglePanel" type="button">Hide</button>
+  </div>
+  <p class="lede">Every pixel traces a light ray backwards through curved spacetime. The bright ring is the disk's far side, bent over the top and under the bottom of the shadow. Drag to orbit, scroll to zoom.</p>
+
+  <div class="group">
+    <div class="group-title">Observer</div>
+    <div class="ctl"><label for="dist">Distance</label><output id="distOut"></output><input id="dist" type="range" min="4" max="60" step="0.1" value="22"></div>
+    <div class="ctl"><label for="incl">Height above disk plane</label><output id="inclOut"></output><input id="incl" type="range" min="-85" max="85" step="0.5" value="7"></div>
+    <div class="row">
+      <label class="check"><input id="autoOrbit" type="checkbox" checked> Auto-orbit</label>
+      <label class="check"><input id="stars" type="checkbox" checked> Stars</label>
+    </div>
+  </div>
+
+  <div class="group">
+    <div class="group-title">Accretion disk</div>
+    <div class="ctl"><label for="outer">Outer radius</label><output id="outerOut"></output><input id="outer" type="range" min="6" max="30" step="0.5" value="14"></div>
+    <div class="ctl"><label for="shift">Doppler and gravitational shift</label><output id="shiftOut"></output><input id="shift" type="range" min="0" max="1" step="0.01" value="1"></div>
+    <div class="ctl"><label for="speed">Rotation speed (display)</label><output id="speedOut"></output><input id="speed" type="range" min="0" max="6" step="0.1" value="2"></div>
+    <div class="ctl"><label for="exposure">Exposure</label><output id="exposureOut"></output><input id="exposure" type="range" min="0.3" max="4" step="0.05" value="1.4"></div>
+  </div>
+
+  <div class="group">
+    <div class="group-title">Scale it to a real black hole</div>
+    <select id="preset" aria-label="Black hole">
+      <option value="sgrA">Sagittarius A* (Milky Way centre)</option>
+      <option value="m87">M87* (first EHT image)</option>
+      <option value="stellar">10 M☉ stellar-mass black hole</option>
+    </select>
+    <dl class="readouts">
+      <dt>Schwarzschild radius r<sub>s</sub></dt><dd id="rRs"></dd>
+      <dt>Photon sphere (1.5 r<sub>s</sub>)</dt><dd id="rPhoton"></dd>
+      <dt>Innermost stable orbit (3 r<sub>s</sub>)</dt><dd id="rIsco"></dd>
+      <dt>Orbital period at ISCO</dt><dd id="tIsco"></dd>
+      <dt>Orbital speed at ISCO</dt><dd id="vIsco"></dd>
+      <dt>Shadow size seen from Earth</dt><dd id="shadow"></dd>
+      <dt>Your clock vs. far away</dt><dd id="clock"></dd>
+      <dt>Your distance</dt><dd id="youKm"></dd>
+    </dl>
+  </div>
+
+  <div class="group">
+    <div class="ctl"><label for="res">Render resolution</label><output id="fps"></output></div>
+    <select id="res" aria-label="Render resolution">
+      <option value="0">Auto</option>
+      <option value="0.5">50%</option>
+      <option value="0.75">75%</option>
+      <option value="1">100%</option>
+    </select>
+    <div class="foot">units: r<sub>s</sub> = 2GM/c² · disk inner edge at ISCO</div>
+  </div>
+</aside>
+<div class="err" id="err" hidden></div>
+
+<script type="importmap">
+{ "imports": { "three": "https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.js" } }
+</script>
+<script type="module">
+import * as THREE from "three";
+
+// === CONSTANTS ===
+const C_KM_S = 299792.458;               // speed of light, km/s (CODATA, exact)
+const GM_SUN_KM3_S2 = 1.32712440018e11;  // solar GM, km³/s² (IAU 2015 B3 nominal)
+const LY_KM = 9.4607304725808e12;        // light-year, km (IAU)
+const RAD_TO_MICROARCSEC = 180 / Math.PI * 3600 * 1e6;
+const PRESETS = {
+  sgrA:    { massSun: 4.30e6, distanceLy: 26670 },
+  m87:     { massSun: 6.5e9,  distanceLy: 5.35e7 },
+  stellar: { massSun: 10,     distanceLy: null },
+};
+
+// === SIM ===
+// Pure functions. Radii in units of rs unless the name says Km.
+function schwarzschildRadiusKm(massSun) {
+  return (2 * GM_SUN_KM3_S2 * massSun) / (C_KM_S * C_KM_S);
+}
+const PHOTON_SPHERE_RS = 1.5;
+const ISCO_RS = 3;
+const CRITICAL_IMPACT_RS = 1.5 * Math.sqrt(3); // shadow radius as seen from infinity, 3√3/2 rs
+
+// Circular orbit speed measured by a static observer at r (M = rs/2): v/c = sqrt(M / (r - 2M)).
+function circularSpeedC(rRs) {
+  return Math.sqrt(0.5 / (rRs - 1));
+}
+// Coordinate-time orbital period: Ω² = GM/r³ holds exactly in Schwarzschild coordinates.
+function orbitalPeriodS(rRs, massSun) {
+  const rKm = rRs * schwarzschildRadiusKm(massSun);
+  return 2 * Math.PI * Math.sqrt(rKm ** 3 / (GM_SUN_KM3_S2 * massSun));
+}
+// Proper time rate of a static observer relative to infinity.
+function staticClockRate(rRs) {
+  return Math.sqrt(1 - 1 / rRs);
+}
+function shadowAngularDiameterMicroarcsec(massSun, distanceLy) {
+  const bKm = CRITICAL_IMPACT_RS * schwarzschildRadiusKm(massSun);
+  return (2 * bKm) / (distanceLy * LY_KM) * RAD_TO_MICROARCSEC;
+}
+function cameraPosition(distanceRs, azimuthRad, elevationRad) {
+  const c = Math.cos(elevationRad);
+  return { x: distanceRs * c * Math.sin(azimuthRad), y: distanceRs * Math.sin(elevationRad), z: distanceRs * c * Math.cos(azimuthRad) };
+}
+
+// === RENDER ===
+const VERT = /* glsl */ `
+void main() { gl_Position = vec4(position.xy, 0.0, 1.0); }
+`;
+
+const FRAG = /* glsl */ `
+precision highp float;
+uniform vec2  uRes;
+uniform vec3  uCamPos;     // rs units
+uniform mat3  uCamBasis;   // columns: right, up, forward
+uniform float uFocal;      // 1 / tan(fov/2)
+uniform float uTime;       // rs/c units
+uniform float uDiskIn;     // rs
+uniform float uDiskOut;    // rs
+uniform float uShift;      // 0..1 blend of relativistic colour and intensity shifts
+uniform float uStars;
+uniform float uExposure;
+uniform float uTpeak;      // display temperature at the profile peak, kelvin
+uniform float uEscape;     // radius beyond which an outgoing ray is considered free
+uniform int   uSteps;
+
+float hash13(vec3 p) { p = fract(p * 0.1031); p += dot(p, p.zyx + 31.32); return fract((p.x + p.y) * p.z); }
+vec3  hash33(vec3 p) { p = fract(p * vec3(0.1031, 0.1030, 0.0973)); p += dot(p, p.yxz + 33.33); return fract((p.xxy + p.yxx) * p.zyx); }
+float noise(vec3 p) {
+  vec3 i = floor(p); vec3 f = fract(p); f = f * f * (3.0 - 2.0 * f);
+  return mix(mix(mix(hash13(i), hash13(i + vec3(1,0,0)), f.x), mix(hash13(i + vec3(0,1,0)), hash13(i + vec3(1,1,0)), f.x), f.y),
+             mix(mix(hash13(i + vec3(0,0,1)), hash13(i + vec3(1,0,1)), f.x), mix(hash13(i + vec3(0,1,1)), hash13(i + vec3(1,1,1)), f.x), f.y), f.z);
+}
+float fbm(vec3 p) { float a = 0.5, s = 0.0; for (int i = 0; i < 5; i++) { s += a * noise(p); p = p * 2.03 + vec3(1.7, 9.2, 3.1); a *= 0.5; } return s; }
+
+// Blackbody colour, linear RGB (fit after T. Helland), valid ~1000-40000 K
+vec3 blackbody(float k) {
+  float t = clamp(k, 1000.0, 40000.0) / 100.0;
+  vec3 c;
+  c.r = t <= 66.0 ? 1.0 : clamp(1.292936 * pow(t - 60.0, -0.1332048), 0.0, 1.0);
+  c.g = t <= 66.0 ? clamp(0.3900816 * log(t) - 0.6318414, 0.0, 1.0) : clamp(1.1298909 * pow(t - 60.0, -0.0755148), 0.0, 1.0);
+  c.b = t >= 66.0 ? 1.0 : (t <= 19.0 ? 0.0 : clamp(0.5432068 * log(t - 10.0) - 1.1962541, 0.0, 1.0));
+  return pow(c, vec3(2.2));
+}
+
+vec3 background(vec3 d) {
+  vec3 col = vec3(0.0);
+  for (int l = 0; l < 2; l++) {
+    float sc = l == 0 ? 80.0 : 190.0;
+    vec3 q = d * sc; vec3 id = floor(q); vec3 f = fract(q);
+    float h = hash13(id + float(l) * 17.0);
+    if (h > 0.982) {
+      vec3 c = hash33(id) * 0.6 + 0.2;
+      float b = pow(max(0.0, 1.0 - length(f - c) * (l == 0 ? 5.0 : 4.0)), 3.0) * (h - 0.982) / 0.018;
+      col += blackbody(2800.0 + 9000.0 * hash13(id + 3.1)) * b * (l == 0 ? 3.0 : 1.4);
+    }
+  }
+  vec3 n = normalize(vec3(0.35, 1.0, 0.25));
+  float band = exp(-pow(dot(d, n) / 0.24, 2.0));
+  float neb = fbm(d * 5.0);
+  col += band * neb * vec3(0.10, 0.09, 0.14);
+  col += band * pow(neb, 3.0) * vec3(0.22, 0.15, 0.10);
+  return col * uStars;
+}
+
+vec4 disk(vec3 hit, vec3 rd, float rCam) {
+  float r = length(hit.xz);
+  float x = r / uDiskIn;
+  float prof = pow(x, -0.75) * pow(max(1.0 - inversesqrt(x), 0.0), 0.25) / 0.488; // peak ~1 near 1.36 r_in
+  // Keplerian flow, prograde (counter-clockwise seen from +y)
+  float v = min(sqrt(0.5 / max(r - 1.0, 0.01)), 0.99);
+  float gam = inversesqrt(1.0 - v * v);
+  vec3 vdir = normalize(vec3(-hit.z, 0.0, hit.x));
+  float dop = 1.0 / (gam * (1.0 - v * dot(vdir, -rd)));          // photon travels along -rd
+  float grav = sqrt(max(1.0 - 1.0 / r, 0.0)) / sqrt(1.0 - 1.0 / rCam);
+  float g = mix(1.0, dop * grav, uShift);
+  // differential rotation: each radius turns at Ω = sqrt(M / r³)
+  float a = sqrt(0.5 / (r * r * r)) * uTime;
+  vec2 p = mat2(cos(a), sin(a), -sin(a), cos(a)) * hit.xz;
+  float n = fbm(vec3(p * 0.9, r * 1.7));
+  float streak = fbm(vec3(p * 2.6, r * 6.0));
+  float dens = smoothstep(uDiskIn, uDiskIn * 1.12, r) * (1.0 - smoothstep(uDiskOut * 0.55, uDiskOut, r));
+  dens *= 0.25 + 0.95 * n * n + 0.4 * streak;
+  vec3 rgb = blackbody(uTpeak * prof * g) * pow(g, 3.0) * pow(prof, 1.6) * (0.5 + 1.4 * n) * 2.2;
+  return vec4(rgb, clamp(dens, 0.0, 1.0) * 0.9);
+}
+
+void main() {
+  vec2 p = (gl_FragCoord.xy - 0.5 * uRes) / uRes.y * 2.0;
+  vec3 rd = normalize(uCamBasis * vec3(p, uFocal));
+  vec3 pos = uCamPos;
+  vec3 vel = rd;
+  float rCam = length(uCamPos);
+  vec3 hv = cross(pos, vel);
+  float h2 = dot(hv, hv);                 // conserved squared angular momentum of the photon
+  vec3 col = vec3(0.0);
+  float trans = 1.0;
+  bool escaped = false;
+
+  for (int i = 0; i < 900; i++) {
+    if (i >= uSteps) break;
+    float r = length(pos);
+    float dt = clamp(0.055 * r, 0.012, 1.5);
+    vec3 acc = -1.5 * h2 * pos / pow(r, 5.0);
+    vec3 vh = vel + 0.5 * dt * acc;
+    vec3 np = pos + dt * vh;
+    float nr = length(np);
+    vel = vh + 0.5 * dt * (-1.5 * h2 * np / pow(nr, 5.0));
+
+    if (pos.y * np.y < 0.0) {             // crossed the disk plane
+      vec3 hit = mix(pos, np, pos.y / (pos.y - np.y));
+      float rh = length(hit.xz);
+      if (rh > uDiskIn * 0.98 && rh < uDiskOut) {
+        vec4 d = disk(hit, normalize(vel), rCam);
+        col += trans * d.rgb * d.a;
+        trans *= 1.0 - d.a;
+        if (trans < 0.01) break;
+      }
+    }
+    pos = np;
+    if (nr < 1.0) { trans = 0.0; break; } // crossed the event horizon
+    if (nr > uEscape && dot(pos, vel) > 0.0) { escaped = true; break; }
+  }
+  if (escaped) col += trans * background(normalize(vel));
+
+  col = vec3(1.0) - exp(-col * uExposure);
+  gl_FragColor = vec4(pow(col, vec3(1.0 / 2.2)), 1.0);
+}
+`;
+
+let renderer, material, scene, camera;
+const basis = new THREE.Matrix3();
+const fwd = new THREE.Vector3(), right = new THREE.Vector3(), up = new THREE.Vector3();
+const WORLD_UP = new THREE.Vector3(0, 1, 0);
+
+function initRender(canvas) {
+  renderer = new THREE.WebGLRenderer({ canvas, antialias: false, powerPreference: "high-performance" });
+  renderer.setClearColor(0x04050a, 1);
+  scene = new THREE.Scene();
+  camera = new THREE.Camera();
+  material = new THREE.ShaderMaterial({
+    vertexShader: VERT,
+    fragmentShader: FRAG,
+    depthTest: false,
+    depthWrite: false,
+    uniforms: {
+      uRes: { value: new THREE.Vector2(1, 1) },
+      uCamPos: { value: new THREE.Vector3() },
+      uCamBasis: { value: basis },
+      uFocal: { value: 1 / Math.tan((55 * Math.PI) / 360) },
+      uTime: { value: 0 },
+      uDiskIn: { value: ISCO_RS },
+      uDiskOut: { value: 14 },
+      uShift: { value: 1 },
+      uStars: { value: 1 },
+      uExposure: { value: 1.4 },
+      uTpeak: { value: 6800 },
+      uEscape: { value: 30 },
+      uSteps: { value: 420 },
+    },
+  });
+  scene.add(new THREE.Mesh(new THREE.PlaneGeometry(2, 2), material));
+}
+
+function updateCamera(pos) {
+  const u = material.uniforms;
+  u.uCamPos.value.set(pos.x, pos.y, pos.z);
+  fwd.set(-pos.x, -pos.y, -pos.z).normalize();
+  right.crossVectors(fwd, WORLD_UP).normalize();
+  up.crossVectors(right, fwd);
+  basis.set(right.x, up.x, fwd.x, right.y, up.y, fwd.y, right.z, up.z, fwd.z);
+  const r = Math.hypot(pos.x, pos.y, pos.z);
+  u.uEscape.value = Math.max(r + 4, 30);
+}
+
+function resize(scale) {
+  const w = window.innerWidth, h = window.innerHeight;
+  renderer.setPixelRatio(scale);
+  renderer.setSize(w, h, false);
+  const size = renderer.getDrawingBufferSize(new THREE.Vector2());
+  material.uniforms.uRes.value.copy(size);
+}
+
+// === UI ===
+const $ = (id) => document.getElementById(id);
+const state = {
+  distance: 22, elevationDeg: 7, azimuth: 0.6, autoOrbit: true,
+  outer: 14, shift: 1, speed: 2, exposure: 1.4, stars: true,
+  preset: "sgrA", resMode: 0, autoScale: 0.75,
+};
+
+function fmtKm(km) {
+  if (km >= 1e9) return (km / 1.495978707e8).toFixed(1) + " AU";
+  if (km >= 1e6) return (km / 1e6).toFixed(2) + " million km";
+  return km.toLocaleString("en-US", { maximumFractionDigits: km < 100 ? 1 : 0 }) + " km";
+}
+function fmtTime(s) {
+  if (s < 1e-3) return (s * 1e6).toFixed(1) + " µs";
+  if (s < 1) return (s * 1e3).toFixed(2) + " ms";
+  if (s < 120) return s.toFixed(1) + " s";
+  if (s < 7200) return (s / 60).toFixed(1) + " min";
+  if (s < 172800) return (s / 3600).toFixed(1) + " h";
+  return (s / 86400).toFixed(1) + " days";
+}
+
+function updateReadouts() {
+  const p = PRESETS[state.preset];
+  const rs = schwarzschildRadiusKm(p.massSun);
+  $("rRs").textContent = fmtKm(rs);
+  $("rPhoton").textContent = fmtKm(PHOTON_SPHERE_RS * rs);
+  $("rIsco").textContent = fmtKm(ISCO_RS * rs);
+  $("tIsco").textContent = fmtTime(orbitalPeriodS(ISCO_RS, p.massSun));
+  $("vIsco").textContent = circularSpeedC(ISCO_RS).toFixed(2) + " c";
+  $("shadow").textContent = p.distanceLy ? shadowAngularDiameterMicroarcsec(p.massSun, p.distanceLy).toFixed(0) + " µas" : "—";
+  $("clock").textContent = (staticClockRate(state.distance) * 100).toFixed(1) + " %";
+  $("youKm").textContent = fmtKm(state.distance * rs);
+}
+
+function bindRange(id, key, fmt, onChange) {
+  const el = $(id), out = $(id + "Out");
+  const sync = () => { state[key] = parseFloat(el.value); out.textContent = fmt(state[key]); onChange?.(); };
+  el.addEventListener("input", sync);
+  sync();
+  return (v) => { el.value = v; sync(); };
+}
+
+function initUI() {
+  const setDist = bindRange("dist", "distance", (v) => v.toFixed(1) + " rs", updateReadouts);
+  const setIncl = bindRange("incl", "elevationDeg", (v) => v.toFixed(1) + "°");
+  bindRange("outer", "outer", (v) => v.toFixed(1) + " rs");
+  bindRange("shift", "shift", (v) => Math.round(v * 100) + " %");
+  bindRange("speed", "speed", (v) => v.toFixed(1) + "×");
+  bindRange("exposure", "exposure", (v) => v.toFixed(2));
+  $("autoOrbit").addEventListener("change", (e) => { state.autoOrbit = e.target.checked; });
+  $("stars").addEventListener("change", (e) => { state.stars = e.target.checked; });
+  $("preset").addEventListener("change", (e) => { state.preset = e.target.value; updateReadouts(); });
+  $("res").addEventListener("change", (e) => { state.resMode = parseFloat(e.target.value); applyResolution(); });
+  const panel = $("panel");
+  $("togglePanel").addEventListener("click", () => {
+    panel.classList.toggle("collapsed");
+    $("togglePanel").textContent = panel.classList.contains("collapsed") ? "Controls" : "Hide";
+  });
+  if (window.matchMedia("(max-width: 640px)").matches) { panel.classList.add("collapsed"); $("togglePanel").textContent = "Controls"; }
+
+  // drag to orbit, wheel to zoom
+  const canvas = $("view");
+  let drag = null;
+  canvas.addEventListener("pointerdown", (e) => { drag = { x: e.clientX, y: e.clientY }; canvas.setPointerCapture(e.pointerId); });
+  canvas.addEventListener("pointermove", (e) => {
+    if (!drag) return;
+    state.azimuth -= (e.clientX - drag.x) * 0.006;
+    setIncl(Math.max(-85, Math.min(85, state.elevationDeg + (e.clientY - drag.y) * 0.25)));
+    drag = { x: e.clientX, y: e.clientY };
+  });
+  const end = () => { drag = null; };
+  canvas.addEventListener("pointerup", end);
+  canvas.addEventListener("pointercancel", end);
+  canvas.addEventListener("wheel", (e) => {
+    e.preventDefault();
+    setDist(Math.max(4, Math.min(60, state.distance * Math.exp(e.deltaY * 0.001))));
+  }, { passive: false });
+  updateReadouts();
+}
+
+function currentScale() { return state.resMode > 0 ? state.resMode : state.autoScale; }
+function applyResolution() { resize(currentScale()); }
+
+// === BOOT ===
+function boot() {
+  try {
+    initRender($("view"));
+  } catch (err) {
+    $("err").hidden = false;
+    $("err").textContent = "WebGL2 is not available in this browser, so the black hole can't be rendered.";
+    return;
+  }
+  initUI();
+  applyResolution();
+  window.addEventListener("resize", applyResolution);
+
+  let last = performance.now(), simTime = 0, frames = 0, fpsClock = last, slowSeconds = 0;
+  function frame(now) {
+    const dt = Math.min(0.1, (now - last) / 1000);
+    last = now;
+    if (state.autoOrbit) state.azimuth += dt * 0.05;
+    simTime += dt * state.speed;
+    const u = material.uniforms;
+    u.uTime.value = simTime;
+    u.uDiskOut.value = state.outer;
+    u.uShift.value = state.shift;
+    u.uExposure.value = state.exposure;
+    u.uStars.value = state.stars ? 1 : 0;
+    updateCamera(cameraPosition(state.distance, state.azimuth, (state.elevationDeg * Math.PI) / 180));
+    renderer.render(scene, camera);
+
+    frames++;
+    if (now - fpsClock > 1000) {
+      const fps = (frames * 1000) / (now - fpsClock);
+      $("fps").textContent = fps.toFixed(0) + " fps · " + Math.round(currentScale() * 100) + "%";
+      if (state.resMode === 0) {
+        slowSeconds = fps < 35 ? slowSeconds + 1 : 0;
+        if (slowSeconds >= 2 && state.autoScale > 0.4) { state.autoScale = Math.max(0.4, state.autoScale - 0.15); applyResolution(); slowSeconds = 0; }
+        else if (fps > 58 && state.autoScale < 1) { state.autoScale = Math.min(1, state.autoScale + 0.05); applyResolution(); }
+      }
+      frames = 0; fpsClock = now;
+    }
+    requestAnimationFrame(frame);
+  }
+  requestAnimationFrame(frame);
+}
+boot();
+</script>

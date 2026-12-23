@@ -1,0 +1,25 @@
+# dependencies and builds
+node_modules/
+dist/
+.vite/
+
+# tests
+test-results/
+playwright-report/
+coverage/
+
+# python tools
+tools/.venv/
+tools/data/raw/
+__pycache__/
+
+# local env and editor
+.env
+.env.*
+.DS_Store
+Thumbs.db
+
+# Claude Code: personal settings and worktrees
+.claude/settings.local.json
+.claude/worktrees/
+CLAUDE.local.md

@@ -1,0 +1,608 @@
+<!--
+  lynkeus-prototype
+  id:      solar-system
+  title:   Solar system today
+  sources: planet positions and velocities from astronomy-engine 2.1.19 (VSOP87-based, about ±1 arcminute);
+           mean radii and pole directions (RA, Dec, J2000) from the IAU WGCCRE 2015 report; solar radius IAU 2015 B3;
+           Saturn ring radii from NASA Saturn fact sheet; J2000 obliquity 84381.406" (IAU 2006); AU IAU 2012 B2
+  approx:  time kept as UT days since J2000 (engine will use split JD TDB); orbits drawn as one sampled period around
+           the current date; planet surfaces are procedural, not maps; starfield is random; no Moon or dwarf planets;
+           "readable" scale compresses distance with r^0.55 and radius with R^0.45
+  date:    2026-10-19
+-->
+<title>Lynkeus Solar System</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Archivo:wdth,wght@75..100,400..800&family=JetBrains+Mono:wght@400;600&display=swap">
+<style>
+/* Layout: full-bleed 3D view, control panel top-left, time bar along the bottom; single deliberate dark look. */
+:root {
+  color-scheme: dark;
+  --void: #03050b;
+  --panel: rgba(10, 14, 24, 0.80);
+  --ink: #e6ebf2;
+  --muted: #8f9bb0;
+  --line: rgba(200, 220, 255, 0.12);
+  --accent: #f2c66d;
+  --accent-2: #7fb4ff;
+  --font-ui: "Archivo", "Segoe UI", system-ui, sans-serif;
+  --font-num: "JetBrains Mono", ui-monospace, Consolas, monospace;
+}
+html, body { height: 100%; }
+body { margin: 0; background: var(--void); color: var(--ink); font-family: var(--font-ui); overflow: hidden; }
+#view { position: fixed; inset: 0; width: 100%; height: 100%; display: block; touch-action: none; }
+#labels { position: fixed; inset: 0; pointer-events: none; overflow: hidden; }
+.label {
+  position: absolute; left: 0; top: 0; pointer-events: auto; cursor: pointer; white-space: nowrap;
+  font: 600 11.5px var(--font-ui); letter-spacing: .04em; color: var(--ink); background: none; border: 0; padding: 0 0 0 12px;
+  text-shadow: 0 0 4px #000, 0 0 2px #000;
+}
+.label::before { content: ""; position: absolute; left: 0; top: 50%; width: 6px; height: 6px; margin-top: -3px; border-radius: 50%; border: 1px solid currentColor; }
+.label.focused { color: var(--accent); }
+.label:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.panel {
+  position: fixed; top: calc(16px + env(safe-area-inset-top, 0px)); left: calc(16px + env(safe-area-inset-left, 0px));
+  width: 300px; max-width: calc(100vw - 32px - env(safe-area-inset-left, 0px) - env(safe-area-inset-right, 0px));
+  max-height: calc(100% - 140px); overflow-y: auto;
+  background: var(--panel); backdrop-filter: blur(10px); -webkit-backdrop-filter: blur(10px);
+  border: 1px solid var(--line); border-radius: 10px; padding: 16px;
+  display: flex; flex-direction: column; gap: 12px; font-size: 13.5px; line-height: 1.45;
+}
+.eyebrow { font-size: 10.5px; letter-spacing: .16em; text-transform: uppercase; color: var(--accent); font-weight: 700; }
+h1 { margin: 2px 0 0; font-stretch: 78%; font-weight: 800; font-size: 26px; line-height: 1.02; text-wrap: balance; }
+.lede { margin: 0; color: var(--muted); }
+.panel-head { display: flex; justify-content: space-between; align-items: flex-start; gap: 8px; }
+.group { display: flex; flex-direction: column; gap: 9px; border-top: 1px solid var(--line); padding-top: 12px; }
+.group-title { font-size: 10.5px; letter-spacing: .14em; text-transform: uppercase; color: var(--muted); font-weight: 700; }
+.seg { display: grid; grid-template-columns: 1fr 1fr; border: 1px solid var(--line); border-radius: 7px; overflow: hidden; }
+.seg button { font: 600 12.5px var(--font-ui); color: var(--muted); background: transparent; border: 0; padding: 7px 8px; cursor: pointer; }
+.seg button[aria-pressed="true"] { background: rgba(242, 198, 109, 0.16); color: var(--accent); }
+.row { display: flex; flex-wrap: wrap; gap: 6px 14px; }
+.check { display: inline-flex; gap: 7px; align-items: center; cursor: pointer; }
+.check input { accent-color: var(--accent); }
+.bodies { display: flex; flex-wrap: wrap; gap: 6px; }
+.bodies button { font: 600 12px var(--font-ui); color: var(--ink); background: rgba(255,255,255,0.04); border: 1px solid var(--line); border-radius: 999px; padding: 4px 10px; cursor: pointer; }
+.bodies button[aria-pressed="true"] { border-color: var(--accent); color: var(--accent); }
+dl.readouts { margin: 0; display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 4px 12px; }
+dl.readouts dt { color: var(--muted); }
+dl.readouts dd { margin: 0; font-family: var(--font-num); font-size: 12px; text-align: right; font-variant-numeric: tabular-nums; }
+.toggle-panel { display: none; font: 600 12px var(--font-ui); color: var(--ink); background: transparent; border: 1px solid var(--line); border-radius: 6px; padding: 4px 9px; cursor: pointer; }
+.timebar {
+  position: fixed; left: calc(16px + env(safe-area-inset-left, 0px)); right: calc(16px + env(safe-area-inset-right, 0px));
+  bottom: calc(16px + env(safe-area-inset-bottom, 0px));
+  background: var(--panel); backdrop-filter: blur(10px); -webkit-backdrop-filter: blur(10px);
+  border: 1px solid var(--line); border-radius: 10px; padding: 10px 14px;
+  display: grid; grid-template-columns: auto auto minmax(0, 1fr) auto; gap: 8px 16px; align-items: center;
+}
+.date { font-family: var(--font-num); font-size: 15px; font-weight: 600; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.date small { display: block; font-size: 11px; font-weight: 400; color: var(--muted); }
+.controls { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; }
+.btn { font: 600 12.5px var(--font-ui); color: var(--ink); background: rgba(255,255,255,0.05); border: 1px solid var(--line); border-radius: 6px; padding: 6px 10px; cursor: pointer; min-width: 36px; }
+.btn:hover { border-color: var(--accent); }
+select { font: inherit; font-size: 12.5px; color: var(--ink); background: rgba(255,255,255,0.05); border: 1px solid var(--line); border-radius: 6px; padding: 5px 6px; }
+#year { width: 100%; accent-color: var(--accent); margin: 0; }
+.yearscale { display: flex; justify-content: space-between; font-family: var(--font-num); font-size: 10.5px; color: var(--muted); }
+.fps { font-family: var(--font-num); font-size: 11px; color: var(--muted); white-space: nowrap; }
+input:focus-visible, select:focus-visible, button:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.err { position: fixed; inset: auto 16px 120px 16px; color: #ffd1c2; font-family: var(--font-num); font-size: 12px; }
+@media (max-width: 760px) {
+  .timebar { grid-template-columns: minmax(0, 1fr) auto; }
+  .timebar .slider { grid-column: 1 / -1; order: 3; }
+  .fps { display: none; }
+}
+@media (max-width: 640px) {
+  .panel { max-height: 45%; width: auto; right: calc(16px + env(safe-area-inset-right, 0px)); max-width: none; }
+  .toggle-panel { display: inline-block; }
+  .panel.collapsed .group, .panel.collapsed .lede { display: none; }
+}
+</style>
+
+<canvas id="view" aria-label="3D view of the solar system"></canvas>
+<div id="labels"></div>
+
+<aside class="panel" id="panel">
+  <div class="panel-head">
+    <div>
+      <div class="eyebrow">Lynkeus · prototype · solar-system</div>
+      <h1>Solar system, today</h1>
+    </div>
+    <button class="toggle-panel" id="togglePanel" type="button">Hide</button>
+  </div>
+  <p class="lede">Planet positions computed from orbital theory for the date below. Click a name to fly there; drag to orbit, scroll to zoom.</p>
+
+  <div class="group">
+    <div class="group-title">Scale</div>
+    <div class="seg" role="group" aria-label="Scale">
+      <button type="button" id="scaleReadable" aria-pressed="true">Readable</button>
+      <button type="button" id="scaleTrue" aria-pressed="false">True scale</button>
+    </div>
+    <div class="row">
+      <label class="check"><input id="showOrbits" type="checkbox" checked> Orbits</label>
+      <label class="check"><input id="showLabels" type="checkbox" checked> Labels</label>
+    </div>
+  </div>
+
+  <div class="group">
+    <div class="group-title">Focus</div>
+    <div class="bodies" id="bodyButtons"></div>
+    <dl class="readouts">
+      <dt>Distance from Sun</dt><dd id="roSun"></dd>
+      <dt>Distance from Earth</dt><dd id="roEarth"></dd>
+      <dt>Light travel time to Earth</dt><dd id="roLight"></dd>
+      <dt>Orbital speed</dt><dd id="roSpeed"></dd>
+      <dt>Ecliptic longitude</dt><dd id="roLon"></dd>
+      <dt>Mean radius</dt><dd id="roRadius"></dd>
+    </dl>
+  </div>
+</aside>
+
+<div class="timebar">
+  <div class="date" id="dateOut">—<small id="dateDelta"></small></div>
+  <div class="controls">
+    <button class="btn" id="reverse" type="button" aria-label="Reverse time">⇄</button>
+    <button class="btn" id="play" type="button" aria-label="Pause">❚❚</button>
+    <select id="rate" aria-label="Time rate">
+      <option value="1">1 s / s</option>
+      <option value="60">1 min / s</option>
+      <option value="3600">1 hour / s</option>
+      <option value="86400" selected>1 day / s</option>
+      <option value="604800">1 week / s</option>
+      <option value="2629746">1 month / s</option>
+      <option value="31556952">1 year / s</option>
+    </select>
+    <button class="btn" id="now" type="button">Now</button>
+  </div>
+  <div class="slider">
+    <input id="year" type="range" min="1900" max="2100" step="0.01" value="2026" aria-label="Year">
+    <div class="yearscale"><span>1900</span><span>1950</span><span>2000</span><span>2050</span><span>2100</span></div>
+  </div>
+  <div class="fps" id="fps"></div>
+</div>
+<div class="err" id="err" hidden></div>
+
+<script src="https://cdn.jsdelivr.net/npm/astronomy-engine@2.1.19/astronomy.browser.min.js"></script>
+<script type="importmap">
+{ "imports": {
+  "three": "https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.js",
+  "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.170.0/examples/jsm/"
+} }
+</script>
+<script type="module">
+import * as THREE from "three";
+import { OrbitControls } from "three/addons/controls/OrbitControls.js";
+const A = window.Astronomy;
+
+// === CONSTANTS ===
+const AU_KM = 149597870.7;               // IAU 2012 B2, exact
+const C_KM_S = 299792.458;               // CODATA, exact
+const OBLIQUITY_J2000_RAD = (84381.406 / 3600) * Math.PI / 180; // IAU 2006
+const SUN_RADIUS_KM = 695700;            // IAU 2015 B3 nominal
+// mean radius km, sidereal period days, pole RA/Dec deg (J2000) — IAU WGCCRE 2015
+const BODIES = [
+  { id: "Sun",     radiusKm: SUN_RADIUS_KM, periodDays: 0,       poleRa: 286.13,   poleDec: 63.87 },
+  { id: "Mercury", radiusKm: 2439.4,  periodDays: 87.969,  poleRa: 281.0103, poleDec: 61.4155 },
+  { id: "Venus",   radiusKm: 6051.8,  periodDays: 224.701, poleRa: 272.76,   poleDec: 67.16 },
+  { id: "Earth",   radiusKm: 6371.0,  periodDays: 365.256, poleRa: 0,        poleDec: 90 },
+  { id: "Mars",    radiusKm: 3389.5,  periodDays: 686.980, poleRa: 317.269,  poleDec: 54.432 },
+  { id: "Jupiter", radiusKm: 69911,   periodDays: 4332.59, poleRa: 268.057,  poleDec: 64.495 },
+  { id: "Saturn",  radiusKm: 58232,   periodDays: 10759.22, poleRa: 40.589,  poleDec: 83.537 },
+  { id: "Uranus",  radiusKm: 25362,   periodDays: 30688.5, poleRa: 257.311,  poleDec: -15.175 },
+  { id: "Neptune", radiusKm: 24622,   periodDays: 60182,   poleRa: 299.36,   poleDec: 43.46 },
+];
+const SATURN_RING_KM = { inner: 74500, cassiniIn: 117580, cassiniOut: 122170, outer: 136780 };
+const MS_PER_DAY = 86400000;
+const J2000_UTC_MS = Date.UTC(2000, 0, 1, 12, 0, 0);
+
+// === SIM ===
+// Pure functions. Positions are heliocentric, J2000 equatorial (EQJ), km and km/s.
+function utDaysFromDate(date) { return (date.getTime() - J2000_UTC_MS) / MS_PER_DAY; }
+function dateFromUtDays(ut) { return new Date(J2000_UTC_MS + ut * MS_PER_DAY); }
+function astroTime(ut) { return A.MakeTime(dateFromUtDays(ut)); }
+
+function heliocentricKm(bodyId, time) {
+  if (bodyId === "Sun") return { x: 0, y: 0, z: 0 };
+  const v = A.HelioVector(A.Body[bodyId], time);
+  return { x: v.x * AU_KM, y: v.y * AU_KM, z: v.z * AU_KM };
+}
+function heliocentricVelocityKmS(bodyId, time) {
+  if (bodyId === "Sun") return { x: 0, y: 0, z: 0 };
+  const s = A.HelioState(A.Body[bodyId], time);
+  const k = AU_KM / 86400;
+  return { x: s.vx * k, y: s.vy * k, z: s.vz * k };
+}
+function length3(v) { return Math.hypot(v.x, v.y, v.z); }
+function sub3(a, b) { return { x: a.x - b.x, y: a.y - b.y, z: a.z - b.z }; }
+function equatorialToEcliptic(v) {
+  const c = Math.cos(OBLIQUITY_J2000_RAD), s = Math.sin(OBLIQUITY_J2000_RAD);
+  return { x: v.x, y: v.y * c + v.z * s, z: -v.y * s + v.z * c };
+}
+function eclipticLongitudeDeg(vEq) {
+  const e = equatorialToEcliptic(vEq);
+  return ((Math.atan2(e.y, e.x) * 180) / Math.PI + 360) % 360;
+}
+function poleUnitEq(raDeg, decDeg) {
+  const a = (raDeg * Math.PI) / 180, d = (decDeg * Math.PI) / 180;
+  return { x: Math.cos(d) * Math.cos(a), y: Math.cos(d) * Math.sin(a), z: Math.sin(d) };
+}
+// one orbital period of positions centred on `ut`, km EQJ
+function sampleOrbitKm(body, ut, n) {
+  const pts = [];
+  for (let i = 0; i <= n; i++) {
+    const t = ut + body.periodDays * (i / n - 0.5);
+    pts.push(heliocentricKm(body.id, astroTime(t)));
+  }
+  return pts;
+}
+
+// === RENDER ===
+// Render frame: J2000 ecliptic with ecliptic north = +Y. Scene unit = 1 AU in true scale.
+const tmpV = new THREE.Vector3();
+function eqKmToThreeAu(vEq, out) {
+  const e = equatorialToEcliptic(vEq);
+  return out.set(e.x / AU_KM, e.z / AU_KM, -e.y / AU_KM);
+}
+function displayPosition(vEq, mode, out) {
+  eqKmToThreeAu(vEq, out);
+  if (mode === "readable") {
+    const r = out.length();
+    if (r > 0) out.multiplyScalar((4 * Math.pow(r, 0.55)) / r);
+  }
+  return out;
+}
+function displayRadius(body, mode) {
+  if (mode === "true") return body.radiusKm / AU_KM;
+  return 0.12 * Math.pow(body.radiusKm / 6371, 0.45);
+}
+
+// procedural equirectangular textures
+function valueNoise(seed) {
+  const p = new Uint8Array(512);
+  let s = seed;
+  const rnd = () => ((s = (s * 16807) % 2147483647) / 2147483647);
+  const perm = Array.from({ length: 256 }, (_, i) => i).sort(() => rnd() - 0.5);
+  for (let i = 0; i < 512; i++) p[i] = perm[i & 255];
+  const g = Array.from({ length: 256 }, () => rnd());
+  const fade = (t) => t * t * (3 - 2 * t);
+  return (x, y) => {
+    const xi = Math.floor(x) & 255, yi = Math.floor(y) & 255, xf = x - Math.floor(x), yf = y - Math.floor(y);
+    const a = g[p[xi + p[yi]]], b = g[p[xi + 1 + p[yi]]], c = g[p[xi + p[yi + 1]]], d = g[p[xi + 1 + p[yi + 1]]];
+    const u = fade(xf), v = fade(yf);
+    return a + (b - a) * u + (c - a) * v + (a - b - c + d) * u * v;
+  };
+}
+function makeTexture(kind, seed) {
+  const W = 512, H = 256;
+  const cv = document.createElement("canvas"); cv.width = W; cv.height = H;
+  const ctx = cv.getContext("2d");
+  const img = ctx.createImageData(W, H);
+  const n = valueNoise(seed);
+  const fbm = (x, y) => { let s = 0, a = 0.5, f = 1; for (let i = 0; i < 5; i++) { s += a * n(x * f, y * f); f *= 2; a *= 0.5; } return s; };
+  const palette = {
+    Mercury: (u, v, k) => { const c = 120 + 90 * k; return [c, c * 0.95, c * 0.9]; },
+    Venus:   (u, v, k) => [225 + 25 * k, 200 + 25 * k, 150 + 20 * k],
+    Earth:   (u, v, k) => { const lat = Math.abs(v - 0.5) * 2; if (lat > 0.86) return [235, 240, 245]; const cloud = Math.max(0, k - 0.55) * 2.2; return [30 + 200 * cloud, 70 + 170 * cloud, 150 + 95 * cloud]; },
+    Mars:    (u, v, k) => { const lat = Math.abs(v - 0.5) * 2; if (lat > 0.9) return [230, 225, 220]; return [170 + 60 * k, 80 + 40 * k, 50 + 20 * k]; },
+    Jupiter: (u, v, k) => { const b = Math.sin(v * 46 + k * 3.2); return b > 0 ? [215 + 25 * k, 190 + 20 * k, 160] : [170 + 40 * k, 120 + 30 * k, 90 + 20 * k]; },
+    Saturn:  (u, v, k) => { const b = Math.sin(v * 38 + k * 1.6) * 0.5 + 0.5; return [205 + 25 * b, 185 + 20 * b, 140 + 20 * b]; },
+    Uranus:  (u, v, k) => [160 + 15 * k, 215 + 10 * k, 225],
+    Neptune: (u, v, k) => { const b = Math.sin(v * 20 + k * 2) > 0.8 ? 25 : 0; return [55 + b, 95 + b, 200 + b]; },
+  }[kind];
+  for (let y = 0; y < H; y++) {
+    for (let x = 0; x < W; x++) {
+      const u = x / W, v = y / H;
+      const k = fbm(Math.cos(u * Math.PI * 2) * 3 + 10, Math.sin(u * Math.PI * 2) * 3 + v * 7);
+      const c = palette(u, v, k);
+      const i = (y * W + x) * 4;
+      img.data[i] = c[0]; img.data[i + 1] = c[1]; img.data[i + 2] = c[2]; img.data[i + 3] = 255;
+    }
+  }
+  ctx.putImageData(img, 0, 0);
+  const tex = new THREE.CanvasTexture(cv);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.anisotropy = 4;
+  return tex;
+}
+function makeGlowTexture() {
+  const cv = document.createElement("canvas"); cv.width = cv.height = 256;
+  const ctx = cv.getContext("2d");
+  const g = ctx.createRadialGradient(128, 128, 0, 128, 128, 128);
+  g.addColorStop(0, "rgba(255,244,214,1)");
+  g.addColorStop(0.12, "rgba(255,214,140,0.85)");
+  g.addColorStop(0.35, "rgba(255,160,70,0.25)");
+  g.addColorStop(1, "rgba(255,120,40,0)");
+  ctx.fillStyle = g; ctx.fillRect(0, 0, 256, 256);
+  return new THREE.CanvasTexture(cv);
+}
+
+// ring shaders include Three's log-depth chunks so they sort correctly against the logarithmic depth buffer
+const RING_VERT = /* glsl */ `
+#include <common>
+#include <logdepthbuf_pars_vertex>
+varying float vR;
+void main() {
+  vR = length(position.xy);
+  gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+  #include <logdepthbuf_vertex>
+}
+`;
+const RING_FRAG = /* glsl */ `
+#include <logdepthbuf_pars_fragment>
+uniform float uInner, uOuter, uCassIn, uCassOut;
+varying float vR;
+float h(float x) { return fract(sin(x * 127.1) * 43758.5453); }
+void main() {
+  #include <logdepthbuf_fragment>
+  if (vR < uInner || vR > uOuter) discard;
+  float t = (vR - uInner) / (uOuter - uInner);
+  float bands = 0.55 + 0.45 * h(floor(t * 90.0));
+  float a = smoothstep(0.0, 0.08, t) * bands * 0.85;
+  if (vR > uCassIn && vR < uCassOut) a *= 0.08;
+  vec3 col = mix(vec3(0.62, 0.55, 0.45), vec3(0.88, 0.80, 0.66), t);
+  gl_FragColor = vec4(col, a);
+}
+`;
+
+const R = {}; // render state
+function initRender(canvas) {
+  R.renderer = new THREE.WebGLRenderer({ canvas, antialias: true, logarithmicDepthBuffer: true });
+  R.renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+  R.scene = new THREE.Scene();
+  R.camera = new THREE.PerspectiveCamera(45, 1, 1e-9, 1e7);
+  R.camera.position.set(0, 22, 34);
+  R.controls = new OrbitControls(R.camera, canvas);
+  R.controls.enableDamping = true;
+  R.controls.enablePan = false;
+  R.controls.zoomSpeed = 1.4;
+  R.scene.add(new THREE.AmbientLight(0xffffff, 0.035));
+  R.sunLight = new THREE.PointLight(0xfff4e0, 2.6, 0, 0);
+  R.scene.add(R.sunLight);
+
+  R.meshes = {};
+  R.orbits = {};
+  for (const body of BODIES) {
+    const geo = new THREE.SphereGeometry(1, 64, 32);
+    const mat = body.id === "Sun"
+      ? new THREE.MeshBasicMaterial({ color: 0xfff1d0 })
+      : new THREE.MeshStandardMaterial({ map: makeTexture(body.id, 7 + body.id.length * 13), roughness: 1, metalness: 0 });
+    const mesh = new THREE.Mesh(geo, mat);
+    const pole = poleUnitEq(body.poleRa, body.poleDec);
+    eqKmToThreeAu(pole, tmpV).normalize();
+    mesh.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), tmpV);
+    R.scene.add(mesh);
+    R.meshes[body.id] = mesh;
+    if (body.id === "Saturn") {
+      const ring = new THREE.Mesh(
+        new THREE.RingGeometry(SATURN_RING_KM.inner / body.radiusKm, SATURN_RING_KM.outer / body.radiusKm, 160, 1),
+        new THREE.ShaderMaterial({
+          vertexShader: RING_VERT, fragmentShader: RING_FRAG, transparent: true, side: THREE.DoubleSide, depthWrite: false,
+          uniforms: {
+            uInner: { value: SATURN_RING_KM.inner / body.radiusKm }, uOuter: { value: SATURN_RING_KM.outer / body.radiusKm },
+            uCassIn: { value: SATURN_RING_KM.cassiniIn / body.radiusKm }, uCassOut: { value: SATURN_RING_KM.cassiniOut / body.radiusKm },
+          },
+        }),
+      );
+      ring.rotation.x = -Math.PI / 2; // ring plane = sphere's equator (sphere pole is +Y)
+      mesh.add(ring);
+    }
+  }
+  R.glow = new THREE.Sprite(new THREE.SpriteMaterial({ map: makeGlowTexture(), blending: THREE.AdditiveBlending, depthWrite: false, transparent: true }));
+  R.scene.add(R.glow);
+
+  // starfield at infinity: re-centred on the camera every frame
+  const N = 6000, pos = new Float32Array(N * 3), col = new Float32Array(N * 3);
+  let s = 12345; const rnd = () => ((s = (s * 16807) % 2147483647) / 2147483647);
+  for (let i = 0; i < N; i++) {
+    const u = rnd() * 2 - 1, th = rnd() * Math.PI * 2, r = Math.sqrt(1 - u * u);
+    pos.set([r * Math.cos(th) * 1e5, u * 1e5, r * Math.sin(th) * 1e5], i * 3);
+    const b = Math.pow(rnd(), 3) * 0.9 + 0.1, warm = rnd();
+    col.set([b * (0.8 + 0.2 * warm), b * 0.85, b * (1.0 - 0.25 * warm)], i * 3);
+  }
+  const sg = new THREE.BufferGeometry();
+  sg.setAttribute("position", new THREE.BufferAttribute(pos, 3));
+  sg.setAttribute("color", new THREE.BufferAttribute(col, 3));
+  R.stars = new THREE.Points(sg, new THREE.PointsMaterial({ size: 1.6, sizeAttenuation: false, vertexColors: true, depthWrite: false }));
+  R.scene.add(R.stars);
+}
+
+function buildOrbits(ut, mode) {
+  for (const o of Object.values(R.orbits)) { R.scene.remove(o); o.geometry.dispose(); o.material.dispose(); }
+  R.orbits = {};
+  for (const body of BODIES) {
+    if (!body.periodDays) continue;
+    const pts = sampleOrbitKm(body, ut, 360);
+    const arr = new Float32Array(pts.length * 3);
+    pts.forEach((p, i) => { displayPosition(p, mode, tmpV); arr.set([tmpV.x, tmpV.y, tmpV.z], i * 3); });
+    const g = new THREE.BufferGeometry();
+    g.setAttribute("position", new THREE.BufferAttribute(arr, 3));
+    const line = new THREE.Line(g, new THREE.LineBasicMaterial({ color: 0x7fb4ff, transparent: true, opacity: 0.28 }));
+    R.scene.add(line);
+    R.orbits[body.id] = line;
+  }
+  R.orbitsUt = ut;
+}
+
+function resize() {
+  const w = window.innerWidth, h = window.innerHeight;
+  R.renderer.setSize(w, h, false);
+  R.camera.aspect = w / h;
+  R.camera.updateProjectionMatrix();
+}
+
+// === UI ===
+const $ = (id) => document.getElementById(id);
+const state = {
+  ut: utDaysFromDate(new Date()), rate: 86400, direction: 1, playing: true,
+  mode: "readable", focus: "Sun", prevFocus: "Sun", focusBlend: 1,
+  showOrbits: true, showLabels: true, draggingYear: false,
+};
+const labels = {};
+
+function setMode(mode) {
+  if (mode === state.mode) return;
+  const dir = R.camera.position.clone().normalize();
+  state.mode = mode;
+  $("scaleReadable").setAttribute("aria-pressed", String(mode === "readable"));
+  $("scaleTrue").setAttribute("aria-pressed", String(mode === "true"));
+  buildOrbits(state.ut, mode);
+  R.camera.position.copy(dir.multiplyScalar(defaultDistance(state.focus)));
+}
+function defaultDistance(id) {
+  const body = BODIES.find((b) => b.id === id);
+  if (id === "Sun") return state.mode === "true" ? 45 : 40;
+  return displayRadius(body, state.mode) * (state.mode === "true" ? 12 : 9);
+}
+function setFocus(id) {
+  if (id === state.focus) return;
+  state.prevFocus = state.focus;
+  state.focus = id;
+  state.focusBlend = 0;
+  state.distFrom = R.camera.position.length();
+  state.distTo = defaultDistance(id);
+  for (const b of BODIES) {
+    labels[b.id].classList.toggle("focused", b.id === id);
+    document.querySelector(`#bodyButtons [data-id="${b.id}"]`).setAttribute("aria-pressed", String(b.id === id));
+  }
+}
+
+function initUI() {
+  const lbl = $("labels"), bb = $("bodyButtons");
+  for (const b of BODIES) {
+    const el = document.createElement("button");
+    el.type = "button"; el.className = "label"; el.textContent = b.id;
+    el.addEventListener("click", () => setFocus(b.id));
+    lbl.appendChild(el); labels[b.id] = el;
+    const btn = document.createElement("button");
+    btn.type = "button"; btn.dataset.id = b.id; btn.textContent = b.id;
+    btn.setAttribute("aria-pressed", String(b.id === state.focus));
+    btn.addEventListener("click", () => setFocus(b.id));
+    bb.appendChild(btn);
+  }
+  labels.Sun.classList.add("focused");
+  $("scaleReadable").addEventListener("click", () => setMode("readable"));
+  $("scaleTrue").addEventListener("click", () => setMode("true"));
+  $("showOrbits").addEventListener("change", (e) => { state.showOrbits = e.target.checked; });
+  $("showLabels").addEventListener("change", (e) => { state.showLabels = e.target.checked; });
+  $("play").addEventListener("click", () => {
+    state.playing = !state.playing;
+    $("play").textContent = state.playing ? "❚❚" : "▶";
+    $("play").setAttribute("aria-label", state.playing ? "Pause" : "Play");
+  });
+  $("reverse").addEventListener("click", () => { state.direction *= -1; $("reverse").classList.toggle("on", state.direction < 0); });
+  $("rate").addEventListener("change", (e) => { state.rate = parseFloat(e.target.value); });
+  $("now").addEventListener("click", () => { state.ut = utDaysFromDate(new Date()); });
+  const year = $("year");
+  year.addEventListener("input", () => {
+    state.draggingYear = true;
+    const y = parseFloat(year.value), whole = Math.floor(y);
+    const start = Date.UTC(whole, 0, 1), end = Date.UTC(whole + 1, 0, 1);
+    state.ut = utDaysFromDate(new Date(start + (end - start) * (y - whole)));
+  });
+  year.addEventListener("change", () => { state.draggingYear = false; });
+  const panel = $("panel");
+  $("togglePanel").addEventListener("click", () => {
+    panel.classList.toggle("collapsed");
+    $("togglePanel").textContent = panel.classList.contains("collapsed") ? "Details" : "Hide";
+  });
+  if (window.matchMedia("(max-width: 640px)").matches) { panel.classList.add("collapsed"); $("togglePanel").textContent = "Details"; }
+}
+
+function fmtAu(km) { const au = km / AU_KM; return au < 0.01 ? Math.round(km).toLocaleString("en-US") + " km" : au.toFixed(au < 10 ? 3 : 2) + " AU"; }
+function fmtDuration(s) { if (s < 60) return s.toFixed(1) + " s"; if (s < 3600) return (s / 60).toFixed(1) + " min"; return (s / 3600).toFixed(2) + " h"; }
+
+function updateReadouts(time) {
+  const id = state.focus, body = BODIES.find((b) => b.id === id);
+  const p = heliocentricKm(id, time), e = heliocentricKm("Earth", time);
+  const dSun = length3(p), dEarth = length3(sub3(p, e));
+  $("roSun").textContent = id === "Sun" ? "—" : fmtAu(dSun);
+  $("roEarth").textContent = id === "Earth" ? "—" : fmtAu(dEarth);
+  $("roLight").textContent = id === "Earth" ? "—" : fmtDuration(dEarth / C_KM_S);
+  $("roSpeed").textContent = id === "Sun" ? "—" : length3(heliocentricVelocityKmS(id, time)).toFixed(2) + " km/s";
+  $("roLon").textContent = id === "Sun" ? "—" : eclipticLongitudeDeg(p).toFixed(2) + "°";
+  $("roRadius").textContent = Math.round(body.radiusKm).toLocaleString("en-US") + " km";
+}
+
+function updateDate() {
+  const d = dateFromUtDays(state.ut);
+  const iso = d.toISOString();
+  $("dateOut").firstChild.nodeValue = iso.slice(0, 10) + " " + iso.slice(11, 16) + " UTC";
+  const days = state.ut - utDaysFromDate(new Date());
+  $("dateDelta").textContent = Math.abs(days) < 1 ? "today" : (days > 0 ? "+" : "−") + (Math.abs(days) > 730 ? (Math.abs(days) / 365.25).toFixed(1) + " years" : Math.abs(days).toFixed(0) + " days") + " from now";
+  if (!state.draggingYear) {
+    const y = d.getUTCFullYear(), start = Date.UTC(y, 0, 1), end = Date.UTC(y + 1, 0, 1);
+    $("year").value = String(y + (d.getTime() - start) / (end - start));
+  }
+}
+
+// === BOOT ===
+function boot() {
+  if (!A) { $("err").hidden = false; $("err").textContent = "Couldn't load astronomy-engine, so planet positions are unavailable."; return; }
+  try { initRender($("view")); } catch (err) { $("err").hidden = false; $("err").textContent = "WebGL is not available in this browser."; return; }
+  initUI();
+  buildOrbits(state.ut, state.mode);
+  resize();
+  window.addEventListener("resize", resize);
+
+  const disp = {}; for (const b of BODIES) disp[b.id] = new THREE.Vector3();
+  const focusPos = new THREE.Vector3(), prevPos = new THREE.Vector3(), proj = new THREE.Vector3();
+  let last = performance.now(), readoutClock = 0, frames = 0, fpsClock = last;
+
+  function frame(now) {
+    const dt = Math.min(0.1, (now - last) / 1000);
+    last = now;
+    if (state.playing) state.ut += (state.direction * state.rate * dt) / 86400;
+    state.ut = Math.max(utDaysFromDate(new Date(Date.UTC(1700, 0, 1))), Math.min(utDaysFromDate(new Date(Date.UTC(2300, 0, 1))), state.ut));
+    if (Math.abs(state.ut - R.orbitsUt) > 3650) buildOrbits(state.ut, state.mode);
+    const time = astroTime(state.ut);
+
+    for (const b of BODIES) displayPosition(heliocentricKm(b.id, time), state.mode, disp[b.id]);
+
+    // floating origin: everything is drawn relative to the focus body (blended during transitions)
+    if (state.focusBlend < 1) {
+      state.focusBlend = Math.min(1, state.focusBlend + dt / 1.1);
+      const k = state.focusBlend * state.focusBlend * (3 - 2 * state.focusBlend);
+      prevPos.copy(disp[state.prevFocus]);
+      focusPos.copy(prevPos).lerp(disp[state.focus], k);
+      const d = state.distFrom * Math.pow(state.distTo / state.distFrom, k);
+      R.camera.position.setLength(d);
+    } else {
+      focusPos.copy(disp[state.focus]);
+    }
+
+    for (const b of BODIES) {
+      const m = R.meshes[b.id];
+      m.position.copy(disp[b.id]).sub(focusPos);
+      m.scale.setScalar(displayRadius(b, state.mode));
+    }
+    R.sunLight.position.copy(R.meshes.Sun.position);
+    R.glow.position.copy(R.meshes.Sun.position);
+    R.glow.scale.setScalar(displayRadius(BODIES[0], state.mode) * (state.mode === "true" ? 14 : 6));
+    for (const [id, line] of Object.entries(R.orbits)) { line.position.copy(focusPos).negate(); line.visible = state.showOrbits; }
+    R.stars.position.copy(R.camera.position);
+
+    const focusBody = BODIES.find((b) => b.id === state.focus);
+    R.controls.minDistance = displayRadius(focusBody, state.mode) * 1.3;
+    R.controls.maxDistance = state.mode === "true" ? 400 : 200;
+    R.controls.update();
+    R.renderer.render(R.scene, R.camera);
+
+    // labels
+    const w = window.innerWidth, h = window.innerHeight;
+    for (const b of BODIES) {
+      const el = labels[b.id];
+      proj.copy(R.meshes[b.id].position).project(R.camera);
+      const visible = state.showLabels && proj.z < 1 && Math.abs(proj.x) < 1.05 && Math.abs(proj.y) < 1.05;
+      el.hidden = !visible;
+      if (visible) el.style.transform = `translate(${((proj.x + 1) / 2) * w - 3}px, ${((1 - proj.y) / 2) * h - 8}px)`;
+    }
+
+    readoutClock += dt;
+    if (readoutClock > 0.2) { readoutClock = 0; updateReadouts(time); updateDate(); }
+    frames++;
+    if (now - fpsClock > 1000) { $("fps").textContent = ((frames * 1000) / (now - fpsClock)).toFixed(0) + " fps"; frames = 0; fpsClock = now; }
+    requestAnimationFrame(frame);
+  }
+  updateDate();
+  requestAnimationFrame(frame);
+}
+boot();
+</script>

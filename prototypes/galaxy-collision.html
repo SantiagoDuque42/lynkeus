@@ -1,0 +1,441 @@
+<!--
+  lynkeus-prototype
+  id:      galaxy-collision
+  title:   Galaxy collision
+  sources: restricted three-body method of Toomre & Toomre (1972, ApJ 178, 623): two massive cores on a parabolic
+           orbit, disk stars as massless test particles; Plummer-softened point-mass potential;
+           G = 4.30091e-6 kpc (km/s)² / M_sun for unit conversion
+  approx:  N-body units G = 1 (local frame, not SI); no dark-matter halo, no star-star gravity, no gas or star formation;
+           disks start on exact circular orbits around their core; fixed-step leapfrog dt = 0.01;
+           physical scale assumes 1 length unit = 10 kpc and 1 mass unit = 1e11 M_sun
+  date:    2026-10-19
+-->
+<title>Lynkeus Galaxy Collision</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Archivo:wdth,wght@75..100,400..800&family=JetBrains+Mono:wght@400;600&display=swap">
+<style>
+/* Layout: full-bleed particle view; control panel top-left with encounter geometry and physical-scale readouts. */
+:root {
+  color-scheme: dark;
+  --void: #030308;
+  --panel: rgba(12, 11, 22, 0.80);
+  --ink: #ebe8f5;
+  --muted: #9b95b3;
+  --line: rgba(225, 215, 255, 0.12);
+  --accent: #b69cff;
+  --font-ui: "Archivo", "Segoe UI", system-ui, sans-serif;
+  --font-num: "JetBrains Mono", ui-monospace, Consolas, monospace;
+}
+html, body { height: 100%; }
+body { margin: 0; background: var(--void); color: var(--ink); font-family: var(--font-ui); overflow: hidden; }
+#view { position: fixed; inset: 0; width: 100%; height: 100%; display: block; touch-action: none; }
+.panel {
+  position: fixed; top: calc(16px + env(safe-area-inset-top, 0px)); left: calc(16px + env(safe-area-inset-left, 0px));
+  width: 310px; max-width: calc(100vw - 32px - env(safe-area-inset-left, 0px) - env(safe-area-inset-right, 0px));
+  max-height: calc(100% - 32px); overflow-y: auto;
+  background: var(--panel); backdrop-filter: blur(10px); -webkit-backdrop-filter: blur(10px);
+  border: 1px solid var(--line); border-radius: 10px; padding: 16px;
+  display: flex; flex-direction: column; gap: 12px; font-size: 13.5px; line-height: 1.45;
+}
+.eyebrow { font-size: 10.5px; letter-spacing: .16em; text-transform: uppercase; color: var(--accent); font-weight: 700; }
+h1 { margin: 2px 0 0; font-stretch: 78%; font-weight: 800; font-size: 26px; line-height: 1.02; text-wrap: balance; }
+.lede { margin: 0; color: var(--muted); }
+.panel-head { display: flex; justify-content: space-between; align-items: flex-start; gap: 8px; }
+.toggle-panel { display: none; font: 600 12px var(--font-ui); color: var(--ink); background: transparent; border: 1px solid var(--line); border-radius: 6px; padding: 4px 9px; cursor: pointer; }
+.group { display: flex; flex-direction: column; gap: 9px; border-top: 1px solid var(--line); padding-top: 12px; }
+.group-title { font-size: 10.5px; letter-spacing: .14em; text-transform: uppercase; color: var(--muted); font-weight: 700; }
+.ctl { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 2px 10px; align-items: center; }
+.ctl output { font-family: var(--font-num); font-size: 12px; color: var(--accent); font-variant-numeric: tabular-nums; }
+.ctl input[type=range] { grid-column: 1 / -1; width: 100%; accent-color: var(--accent); margin: 0; }
+.row { display: flex; flex-wrap: wrap; gap: 8px 14px; align-items: center; }
+.check { display: inline-flex; gap: 7px; align-items: center; cursor: pointer; }
+.check input { accent-color: var(--accent); }
+.btn { font: 600 12.5px var(--font-ui); color: var(--ink); background: rgba(255,255,255,0.05); border: 1px solid var(--line); border-radius: 6px; padding: 6px 12px; cursor: pointer; }
+.btn.primary { border-color: var(--accent); color: var(--accent); }
+.btn:hover { border-color: var(--accent); }
+select { font: inherit; font-size: 12.5px; color: var(--ink); background: rgba(255,255,255,0.05); border: 1px solid var(--line); border-radius: 6px; padding: 5px 6px; }
+.hint { margin: 0; color: var(--muted); font-size: 12px; }
+dl.readouts { margin: 0; display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 4px 12px; }
+dl.readouts dt { color: var(--muted); }
+dl.readouts dd { margin: 0; font-family: var(--font-num); font-size: 12px; text-align: right; font-variant-numeric: tabular-nums; }
+input:focus-visible, select:focus-visible, button:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.err { position: fixed; inset: auto 16px 16px 16px; color: #ffd1c2; font-family: var(--font-num); font-size: 12px; }
+@media (max-width: 640px) {
+  .panel { top: auto; bottom: calc(12px + env(safe-area-inset-bottom, 0px)); left: calc(12px + env(safe-area-inset-left, 0px)); right: calc(12px + env(safe-area-inset-right, 0px)); width: auto; max-width: none; max-height: 55%; }
+  .toggle-panel { display: inline-block; }
+  .panel.collapsed .group, .panel.collapsed .lede { display: none; }
+}
+</style>
+
+<canvas id="view" aria-label="Two disk galaxies passing each other and forming tidal tails"></canvas>
+
+<aside class="panel" id="panel">
+  <div class="panel-head">
+    <div>
+      <div class="eyebrow">Lynkeus · prototype · galaxy-collision</div>
+      <h1>Galaxy collision</h1>
+    </div>
+    <button class="toggle-panel" id="togglePanel" type="button">Hide</button>
+  </div>
+  <p class="lede">Two spiral galaxies fall past each other on a parabolic orbit. Tides pull their outer stars into long tails and bridges, the way Toomre and Toomre first showed in 1972. Drag to orbit, scroll to zoom.</p>
+
+  <div class="group">
+    <div class="group-title">Encounter</div>
+    <div class="ctl"><label for="peri">Closest approach</label><output id="periOut"></output><input id="peri" type="range" min="0.6" max="3" step="0.05" value="1.3"></div>
+    <div class="ctl"><label for="ratio">Mass of the second galaxy</label><output id="ratioOut"></output><input id="ratio" type="range" min="0.2" max="1" step="0.05" value="0.75"></div>
+    <div class="ctl"><label for="tiltA">Tilt of first disk</label><output id="tiltAOut"></output><input id="tiltA" type="range" min="0" max="180" step="5" value="15"></div>
+    <div class="ctl"><label for="tiltB">Tilt of second disk</label><output id="tiltBOut"></output><input id="tiltB" type="range" min="0" max="180" step="5" value="60"></div>
+    <p class="hint">Tilts under 90° spin with the orbit (prograde) and make long tails; over 90° spin against it (retrograde) and stay compact.</p>
+    <div class="row">
+      <button class="btn primary" id="restart" type="button">Restart with these settings</button>
+    </div>
+  </div>
+
+  <div class="group">
+    <div class="group-title">Playback</div>
+    <div class="ctl"><label for="speed">Speed</label><output id="speedOut"></output><input id="speed" type="range" min="0.2" max="4" step="0.1" value="1.4"></div>
+    <div class="row">
+      <button class="btn" id="play" type="button">Pause</button>
+      <label class="check"><input id="tint" type="checkbox" checked> Colour by galaxy</label>
+    </div>
+    <div class="row">
+      <label for="count">Stars</label>
+      <select id="count">
+        <option value="8000">8,000</option>
+        <option value="24000" selected>24,000</option>
+        <option value="60000">60,000</option>
+      </select>
+    </div>
+  </div>
+
+  <div class="group">
+    <div class="group-title">At Milky Way scale</div>
+    <dl class="readouts">
+      <dt>Elapsed time</dt><dd id="roTime"></dd>
+      <dt>Core separation</dt><dd id="roSep"></dd>
+      <dt>Relative speed</dt><dd id="roSpeed"></dd>
+      <dt>Stars beyond 3 disk radii</dt><dd id="roEscaped"></dd>
+    </dl>
+    <p class="hint">Assumes each disk is 10 kpc in radius and the first galaxy is 10<sup>11</sup> M☉. With no dark-matter haloes there is no drag, so the cores separate again instead of merging.</p>
+  </div>
+</aside>
+<div class="err" id="err" hidden></div>
+
+<script type="importmap">
+{ "imports": {
+  "three": "https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.js",
+  "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.170.0/examples/jsm/"
+} }
+</script>
+<script type="module">
+import * as THREE from "three";
+import { OrbitControls } from "three/addons/controls/OrbitControls.js";
+
+// === CONSTANTS ===
+const G = 1;                          // N-body units
+const SOFT2 = 0.12 * 0.12;            // Plummer softening², length²
+const DT = 0.01;                      // fixed step, time units
+const DISK_RADIUS = 1.0;              // length units
+const START_SEPARATION = 8;           // length units
+const G_KPC = 4.30091e-6;             // kpc (km/s)² / M_sun
+const KPC_KM = 3.0856775814913673e16; // km
+const SEC_PER_MYR = 3.15576e13;
+const UNIT_LENGTH_KPC = 10;
+const UNIT_MASS_SUN = 1e11;
+
+// === SIM ===
+// Pure functions. State in Float64Array: cores [x,y,z,vx,vy,vz] × 2; stars [x,y,z,vx,vy,vz] × n.
+function unitVelocityKmS() { return Math.sqrt((G_KPC * UNIT_MASS_SUN) / UNIT_LENGTH_KPC); }
+function unitTimeMyr() { return (UNIT_LENGTH_KPC * KPC_KM) / unitVelocityKmS() / SEC_PER_MYR; }
+
+function mulberry32(seed) {
+  return () => { seed |= 0; seed = (seed + 0x6d2b79f5) | 0; let t = Math.imul(seed ^ (seed >>> 15), 1 | seed); t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t; return ((t ^ (t >>> 14)) >>> 0) / 4294967296; };
+}
+
+// circular speed around a Plummer-softened point mass
+function circularSpeed(m, r) { return Math.sqrt((G * m * r * r) / Math.pow(r * r + SOFT2, 1.5)); }
+
+// Parabolic relative orbit in the x-y plane with pericentre rp, starting at separation d0 and approaching.
+function parabolicStart(mTotal, rp, d0) {
+  const mu = G * mTotal;
+  const h = Math.sqrt(2 * mu * rp);            // specific angular momentum of a parabola
+  const v = Math.sqrt((2 * mu) / d0);
+  const vt = h / d0, vr = -Math.sqrt(Math.max(v * v - vt * vt, 0));
+  return { rel: [d0, 0, 0], vrel: [vr, vt, 0] };
+}
+
+// Rotation that tilts a disk's spin axis from +z by `tiltDeg` about the x axis.
+function tiltBasis(tiltDeg) {
+  const t = (tiltDeg * Math.PI) / 180, c = Math.cos(t), s = Math.sin(t);
+  return (x, y, z) => [x, y * c - z * s, y * s + z * c];
+}
+
+function seedDisk(stars, offset, count, core, m, tiltDeg, rnd) {
+  const rot = tiltBasis(tiltDeg);
+  for (let k = 0; k < count; k++) {
+    const bulge = rnd() < 0.14;
+    let p, v;
+    if (bulge) {
+      // compact bulge: circular orbits in random planes
+      const r = 0.05 + 0.2 * Math.pow(rnd(), 1.5);
+      const u = rnd() * 2 - 1, phi = rnd() * Math.PI * 2, sq = Math.sqrt(1 - u * u);
+      const n = [sq * Math.cos(phi), sq * Math.sin(phi), u];
+      const a = Math.abs(n[0]) < 0.9 ? [1, 0, 0] : [0, 1, 0];
+      let e1 = [n[1] * a[2] - n[2] * a[1], n[2] * a[0] - n[0] * a[2], n[0] * a[1] - n[1] * a[0]];
+      const l = Math.hypot(...e1); e1 = e1.map((x) => x / l);
+      const e2 = [n[1] * e1[2] - n[2] * e1[1], n[2] * e1[0] - n[0] * e1[2], n[0] * e1[1] - n[1] * e1[0]];
+      const th = rnd() * Math.PI * 2, vc = circularSpeed(m, r);
+      p = [r * (Math.cos(th) * e1[0] + Math.sin(th) * e2[0]), r * (Math.cos(th) * e1[1] + Math.sin(th) * e2[1]), r * (Math.cos(th) * e1[2] + Math.sin(th) * e2[2])];
+      v = [vc * (-Math.sin(th) * e1[0] + Math.cos(th) * e2[0]), vc * (-Math.sin(th) * e1[1] + Math.cos(th) * e2[1]), vc * (-Math.sin(th) * e1[2] + Math.cos(th) * e2[2])];
+    } else {
+      // disk: roughly exponential surface density, two-armed density wave as a light modulation of angle
+      const r = 0.15 + (DISK_RADIUS - 0.15) * Math.pow(rnd(), 0.75);
+      let th = rnd() * Math.PI * 2;
+      th += 0.35 * Math.sin(2 * th - 6 * r);
+      const vc = circularSpeed(m, r);
+      const h = (rnd() - 0.5) * 0.03;
+      p = rot(r * Math.cos(th), r * Math.sin(th), h);
+      v = rot(-vc * Math.sin(th), vc * Math.cos(th), 0);
+    }
+    const i = (offset + k) * 6;
+    stars[i] = core[0] + p[0]; stars[i + 1] = core[1] + p[1]; stars[i + 2] = core[2] + p[2];
+    stars[i + 3] = core[3] + v[0]; stars[i + 4] = core[4] + v[1]; stars[i + 5] = core[5] + v[2];
+  }
+}
+
+function createSystem(opts) {
+  const m1 = 1, m2 = opts.ratio, mt = m1 + m2;
+  const { rel, vrel } = parabolicStart(mt, opts.peri, START_SEPARATION);
+  const cores = new Float64Array(12);
+  // centre-of-mass frame
+  for (let k = 0; k < 3; k++) {
+    cores[k] = (-m2 / mt) * rel[k]; cores[3 + k] = (-m2 / mt) * vrel[k];
+    cores[6 + k] = (m1 / mt) * rel[k]; cores[9 + k] = (m1 / mt) * vrel[k];
+  }
+  const nA = Math.round(opts.count / (1 + Math.sqrt(m2))), nB = opts.count - nA; // star count scales loosely with mass
+  const stars = new Float64Array(opts.count * 6);
+  const rnd = mulberry32(20261019);
+  seedDisk(stars, 0, nA, cores.subarray(0, 6), m1, opts.tiltA, rnd);
+  seedDisk(stars, nA, nB, cores.subarray(6, 12), m2, opts.tiltB, rnd);
+  const initialR = new Float32Array(opts.count);
+  for (let k = 0; k < opts.count; k++) {
+    const c = k < nA ? 0 : 6, i = k * 6;
+    initialR[k] = Math.hypot(stars[i] - cores[c], stars[i + 1] - cores[c + 1], stars[i + 2] - cores[c + 2]);
+  }
+  return { m: [m1, m2], cores, stars, n: opts.count, nA, initialR, t: 0 };
+}
+
+function accelFromCores(cores, m, x, y, z, out) {
+  let ax = 0, ay = 0, az = 0;
+  for (let c = 0; c < 2; c++) {
+    const dx = cores[c * 6] - x, dy = cores[c * 6 + 1] - y, dz = cores[c * 6 + 2] - z;
+    const r2 = dx * dx + dy * dy + dz * dz + SOFT2;
+    const inv = (G * m[c]) / (r2 * Math.sqrt(r2));
+    ax += dx * inv; ay += dy * inv; az += dz * inv;
+  }
+  out[0] = ax; out[1] = ay; out[2] = az;
+}
+
+const scratch = new Float64Array(3);
+// One kick-drift-kick step for cores (mutual, softened) and stars (test particles).
+function step(sys, dt) {
+  const { cores, stars, m, n } = sys;
+  const coreAcc = () => {
+    const dx = cores[6] - cores[0], dy = cores[7] - cores[1], dz = cores[8] - cores[2];
+    const r2 = dx * dx + dy * dy + dz * dz + SOFT2, inv = G / (r2 * Math.sqrt(r2));
+    return [dx * inv * m[1], dy * inv * m[1], dz * inv * m[1], -dx * inv * m[0], -dy * inv * m[0], -dz * inv * m[0]];
+  };
+  // stars: half kick with cores at time t
+  for (let k = 0; k < n; k++) {
+    const i = k * 6;
+    accelFromCores(cores, m, stars[i], stars[i + 1], stars[i + 2], scratch);
+    stars[i + 3] += 0.5 * dt * scratch[0]; stars[i + 4] += 0.5 * dt * scratch[1]; stars[i + 5] += 0.5 * dt * scratch[2];
+    stars[i] += dt * stars[i + 3]; stars[i + 1] += dt * stars[i + 4]; stars[i + 2] += dt * stars[i + 5];
+  }
+  let a = coreAcc();
+  for (let c = 0; c < 2; c++) for (let k = 0; k < 3; k++) cores[c * 6 + 3 + k] += 0.5 * dt * a[c * 3 + k];
+  for (let c = 0; c < 2; c++) for (let k = 0; k < 3; k++) cores[c * 6 + k] += dt * cores[c * 6 + 3 + k];
+  a = coreAcc();
+  for (let c = 0; c < 2; c++) for (let k = 0; k < 3; k++) cores[c * 6 + 3 + k] += 0.5 * dt * a[c * 3 + k];
+  // stars: second half kick with cores at t + dt
+  for (let k = 0; k < n; k++) {
+    const i = k * 6;
+    accelFromCores(cores, m, stars[i], stars[i + 1], stars[i + 2], scratch);
+    stars[i + 3] += 0.5 * dt * scratch[0]; stars[i + 4] += 0.5 * dt * scratch[1]; stars[i + 5] += 0.5 * dt * scratch[2];
+  }
+  sys.t += dt;
+}
+
+function coreSeparation(sys) { const c = sys.cores; return Math.hypot(c[6] - c[0], c[7] - c[1], c[8] - c[2]); }
+function coreRelativeSpeed(sys) { const c = sys.cores; return Math.hypot(c[9] - c[3], c[10] - c[4], c[11] - c[5]); }
+function countFarStars(sys) {
+  const { cores, stars, n } = sys;
+  let far = 0;
+  for (let k = 0; k < n; k++) {
+    const i = k * 6;
+    const d1 = Math.hypot(stars[i] - cores[0], stars[i + 1] - cores[1], stars[i + 2] - cores[2]);
+    const d2 = Math.hypot(stars[i] - cores[6], stars[i + 1] - cores[7], stars[i + 2] - cores[8]);
+    if (Math.min(d1, d2) > 3 * DISK_RADIUS) far++;
+  }
+  return far;
+}
+
+// === RENDER ===
+const R = {};
+function softDot() {
+  const cv = document.createElement("canvas"); cv.width = cv.height = 64;
+  const ctx = cv.getContext("2d");
+  const g = ctx.createRadialGradient(32, 32, 0, 32, 32, 32);
+  g.addColorStop(0, "rgba(255,255,255,1)"); g.addColorStop(0.25, "rgba(255,255,255,0.6)"); g.addColorStop(1, "rgba(255,255,255,0)");
+  ctx.fillStyle = g; ctx.fillRect(0, 0, 64, 64);
+  return new THREE.CanvasTexture(cv);
+}
+
+function initRender(canvas) {
+  R.renderer = new THREE.WebGLRenderer({ canvas, antialias: false });
+  R.renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+  R.scene = new THREE.Scene();
+  R.camera = new THREE.PerspectiveCamera(45, 1, 0.01, 500);
+  R.camera.position.set(0, 7.5, 9);
+  R.controls = new OrbitControls(R.camera, canvas);
+  R.controls.enableDamping = true;
+  R.controls.minDistance = 1.5;
+  R.controls.maxDistance = 80;
+  R.autoFrame = true;
+  R.controls.addEventListener("start", () => { R.autoFrame = false; }); // the user took the camera
+  R.dot = softDot();
+  R.coreSprites = [0, 1].map(() => {
+    const s = new THREE.Sprite(new THREE.SpriteMaterial({ map: R.dot, color: 0xfff0d8, blending: THREE.AdditiveBlending, depthWrite: false, transparent: true }));
+    s.scale.setScalar(0.55);
+    R.scene.add(s);
+    return s;
+  });
+}
+
+function buildPoints(sys, tint) {
+  if (R.points) { R.scene.remove(R.points); R.points.geometry.dispose(); R.points.material.dispose(); }
+  const n = sys.n, pos = new Float32Array(n * 3), col = new Float32Array(n * 3);
+  const g = new THREE.BufferGeometry();
+  g.setAttribute("position", new THREE.BufferAttribute(pos, 3).setUsage(THREE.DynamicDrawUsage));
+  g.setAttribute("color", new THREE.BufferAttribute(col, 3));
+  const size = n > 40000 ? 0.035 : n > 15000 ? 0.05 : 0.07;
+  R.points = new THREE.Points(g, new THREE.PointsMaterial({ size, map: R.dot, vertexColors: true, blending: THREE.AdditiveBlending, depthWrite: false, transparent: true, sizeAttenuation: true }));
+  R.points.frustumCulled = false;
+  R.scene.add(R.points);
+  colorPoints(sys, tint);
+}
+
+function colorPoints(sys, tint) {
+  const col = R.points.geometry.attributes.color.array;
+  const brightness = Math.min(1, 9000 / sys.n) * 0.55 + 0.12;
+  const warm = [1.0, 0.82, 0.58], blueA = [0.55, 0.72, 1.0], blueB = [0.9, 0.58, 1.0], plain = [0.62, 0.74, 1.0];
+  for (let k = 0; k < sys.n; k++) {
+    const t = Math.min(1, sys.initialR[k] / DISK_RADIUS);
+    const outer = tint ? (k < sys.nA ? blueA : blueB) : plain;
+    const f = Math.pow(t, 0.7);
+    for (let c = 0; c < 3; c++) col[k * 3 + c] = (warm[c] * (1 - f) + outer[c] * f) * brightness;
+  }
+  R.points.geometry.attributes.color.needsUpdate = true;
+}
+
+// floating origin: draw relative to the centre of mass (stays at 0 here, kept for the engine's convention)
+function drawSystem(sys) {
+  const pos = R.points.geometry.attributes.position.array, s = sys.stars, c = sys.cores;
+  const mt = sys.m[0] + sys.m[1];
+  const ox = (sys.m[0] * c[0] + sys.m[1] * c[6]) / mt, oy = (sys.m[0] * c[1] + sys.m[1] * c[7]) / mt, oz = (sys.m[0] * c[2] + sys.m[1] * c[8]) / mt;
+  // sim (x, y, z) → three (x, z, -y): orbital plane drawn horizontal
+  for (let k = 0; k < sys.n; k++) {
+    const i = k * 6;
+    pos[k * 3] = s[i] - ox; pos[k * 3 + 1] = s[i + 2] - oz; pos[k * 3 + 2] = -(s[i + 1] - oy);
+  }
+  R.points.geometry.attributes.position.needsUpdate = true;
+  for (let q = 0; q < 2; q++) R.coreSprites[q].position.set(c[q * 6] - ox, c[q * 6 + 2] - oz, -(c[q * 6 + 1] - oy));
+  R.coreSprites[1].scale.setScalar(0.55 * Math.sqrt(sys.m[1]));
+}
+
+function resize() {
+  const w = window.innerWidth, h = window.innerHeight;
+  R.renderer.setSize(w, h, false);
+  R.camera.aspect = w / h;
+  R.camera.updateProjectionMatrix();
+}
+
+// === UI ===
+const $ = (id) => document.getElementById(id);
+const state = { peri: 1.3, ratio: 0.75, tiltA: 15, tiltB: 60, speed: 1.4, playing: true, tint: true, count: 24000 };
+let sys;
+
+function restart() {
+  R.autoFrame = true;
+  R.camera.position.setLength(11.7);
+  sys = createSystem(state);
+  buildPoints(sys, state.tint);
+  drawSystem(sys);
+}
+
+function bindRange(id, key, fmt) {
+  const el = $(id), out = $(id + "Out");
+  const sync = () => { state[key] = parseFloat(el.value); out.textContent = fmt(state[key]); };
+  el.addEventListener("input", sync); sync();
+}
+
+function initUI() {
+  const kpc = (v) => (v * UNIT_LENGTH_KPC).toFixed(0) + " kpc";
+  bindRange("peri", "peri", kpc);
+  bindRange("ratio", "ratio", (v) => v.toFixed(2) + " ×");
+  bindRange("tiltA", "tiltA", (v) => v.toFixed(0) + "°");
+  bindRange("tiltB", "tiltB", (v) => v.toFixed(0) + "°");
+  bindRange("speed", "speed", (v) => v.toFixed(1) + "×");
+  $("restart").addEventListener("click", restart);
+  $("play").addEventListener("click", () => { state.playing = !state.playing; $("play").textContent = state.playing ? "Pause" : "Play"; });
+  $("tint").addEventListener("change", (e) => { state.tint = e.target.checked; colorPoints(sys, state.tint); });
+  $("count").addEventListener("change", (e) => { state.count = parseInt(e.target.value, 10); restart(); });
+  const panel = $("panel");
+  $("togglePanel").addEventListener("click", () => {
+    panel.classList.toggle("collapsed");
+    $("togglePanel").textContent = panel.classList.contains("collapsed") ? "Controls" : "Hide";
+  });
+  if (window.matchMedia("(max-width: 640px)").matches) { panel.classList.add("collapsed"); $("togglePanel").textContent = "Controls"; }
+}
+
+function updateReadouts() {
+  $("roTime").textContent = Math.round(sys.t * unitTimeMyr()).toLocaleString("en-US") + " Myr";
+  $("roSep").textContent = Math.round(coreSeparation(sys) * UNIT_LENGTH_KPC) + " kpc";
+  $("roSpeed").textContent = Math.round(coreRelativeSpeed(sys) * unitVelocityKmS()) + " km/s";
+  $("roEscaped").textContent = ((countFarStars(sys) / sys.n) * 100).toFixed(1) + " %";
+}
+
+// === BOOT ===
+function boot() {
+  try { initRender($("view")); } catch (err) { $("err").hidden = false; $("err").textContent = "WebGL is not available in this browser."; return; }
+  initUI();
+  restart();
+  resize();
+  window.addEventListener("resize", resize);
+  let last = performance.now(), acc = 0, uiClock = 0;
+  function frame(now) {
+    const dt = Math.min(0.05, (now - last) / 1000);
+    last = now;
+    if (state.playing) {
+      acc += dt * state.speed;
+      let steps = 0;
+      while (acc >= DT && steps < 12) { step(sys, DT); acc -= DT; steps++; }
+      if (steps === 12) acc = 0;
+      drawSystem(sys);
+    }
+    if (R.autoFrame) {
+      // without dark-matter haloes the cores separate again after pericentre: zoom out to keep both in view
+      const len = R.camera.position.length(), want = Math.max(11.7, coreSeparation(sys) * 1.25);
+      R.camera.position.setLength(len + (want - len) * Math.min(1, dt * 0.8));
+    }
+    R.controls.update();
+    R.renderer.render(R.scene, R.camera);
+    uiClock += dt;
+    if (uiClock > 0.25) { uiClock = 0; updateReadouts(); }
+    requestAnimationFrame(frame);
+  }
+  requestAnimationFrame(frame);
+}
+boot();
+</script>

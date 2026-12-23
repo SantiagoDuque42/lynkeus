@@ -1,0 +1,488 @@
+<!--
+  lynkeus-prototype
+  id:      three-body
+  title:   Three-body chaos
+  sources: Pythagorean problem initial conditions (Burrau 1913; Szebehely & Peters 1967);
+           figure-eight choreography (Chenciner & Montgomery 2000, initial values from C. Moore 1993 / Simó);
+           Lagrange equilateral solution (Lagrange 1772), unstable for equal masses (Routh criterion)
+  approx:  N-body units G = 1 (local frame, not SI); planar motion; leapfrog with an adaptive step
+           dt = eta * min(sqrt(r³/M), r/v) is not exactly symplectic and close encounters are not regularised,
+           so energy error is reported live; tiny softening 1e-6 to avoid division by zero
+  date:    2026-10-19
+-->
+<title>Lynkeus Three-Body</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Archivo:wdth,wght@75..100,400..800&family=JetBrains+Mono:wght@400;600&display=swap">
+<style>
+/* Layout: full-bleed orbit view; control panel top-left holds presets, the divergence chart and conservation readouts. */
+:root {
+  color-scheme: dark;
+  --void: #05060a;
+  --panel: rgba(12, 13, 20, 0.80);
+  --ink: #e9e9ef;
+  --muted: #9393a6;
+  --line: rgba(220, 220, 255, 0.12);
+  --accent: #5ce1ff;
+  --b1: #ff5c8a;
+  --b2: #5ce1ff;
+  --b3: #c9ff5c;
+  --font-ui: "Archivo", "Segoe UI", system-ui, sans-serif;
+  --font-num: "JetBrains Mono", ui-monospace, Consolas, monospace;
+}
+html, body { height: 100%; }
+body { margin: 0; background: var(--void); color: var(--ink); font-family: var(--font-ui); overflow: hidden; }
+#view { position: fixed; inset: 0; width: 100%; height: 100%; display: block; touch-action: none; }
+.panel {
+  position: fixed; top: calc(16px + env(safe-area-inset-top, 0px)); left: calc(16px + env(safe-area-inset-left, 0px));
+  width: 320px; max-width: calc(100vw - 32px - env(safe-area-inset-left, 0px) - env(safe-area-inset-right, 0px));
+  max-height: calc(100% - 32px); overflow-y: auto;
+  background: var(--panel); backdrop-filter: blur(10px); -webkit-backdrop-filter: blur(10px);
+  border: 1px solid var(--line); border-radius: 10px; padding: 16px;
+  display: flex; flex-direction: column; gap: 12px; font-size: 13.5px; line-height: 1.45;
+}
+.eyebrow { font-size: 10.5px; letter-spacing: .16em; text-transform: uppercase; color: var(--accent); font-weight: 700; }
+h1 { margin: 2px 0 0; font-stretch: 78%; font-weight: 800; font-size: 26px; line-height: 1.02; text-wrap: balance; }
+.lede { margin: 0; color: var(--muted); }
+.panel-head { display: flex; justify-content: space-between; align-items: flex-start; gap: 8px; }
+.toggle-panel { display: none; font: 600 12px var(--font-ui); color: var(--ink); background: transparent; border: 1px solid var(--line); border-radius: 6px; padding: 4px 9px; cursor: pointer; }
+.group { display: flex; flex-direction: column; gap: 9px; border-top: 1px solid var(--line); padding-top: 12px; }
+.group-title { font-size: 10.5px; letter-spacing: .14em; text-transform: uppercase; color: var(--muted); font-weight: 700; }
+.presets { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 6px; }
+.presets button { font: 600 12px var(--font-ui); color: var(--ink); background: rgba(255,255,255,0.04); border: 1px solid var(--line); border-radius: 7px; padding: 7px 6px; cursor: pointer; line-height: 1.2; }
+.presets button[aria-pressed="true"] { border-color: var(--accent); color: var(--accent); background: rgba(92, 225, 255, 0.08); }
+.preset-note { margin: 0; color: var(--muted); font-size: 12.5px; }
+.ctl { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 2px 10px; align-items: center; }
+.ctl output { font-family: var(--font-num); font-size: 12px; color: var(--accent); font-variant-numeric: tabular-nums; }
+.ctl input[type=range] { grid-column: 1 / -1; width: 100%; accent-color: var(--accent); margin: 0; }
+.row { display: flex; flex-wrap: wrap; gap: 8px 14px; align-items: center; }
+.check { display: inline-flex; gap: 7px; align-items: center; cursor: pointer; }
+.check input { accent-color: var(--accent); }
+.btn { font: 600 12.5px var(--font-ui); color: var(--ink); background: rgba(255,255,255,0.05); border: 1px solid var(--line); border-radius: 6px; padding: 6px 12px; cursor: pointer; }
+.btn:hover { border-color: var(--accent); }
+.legend { display: flex; gap: 12px; flex-wrap: wrap; font-size: 12px; color: var(--muted); }
+.legend span { display: inline-flex; gap: 6px; align-items: center; }
+.legend i { width: 9px; height: 9px; border-radius: 50%; display: inline-block; }
+.legend i.twin { background: transparent; border: 1.5px solid var(--muted); }
+#chart { width: 100%; height: 120px; display: block; border-radius: 6px; background: rgba(255,255,255,0.025); }
+dl.readouts { margin: 0; display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 4px 12px; }
+dl.readouts dt { color: var(--muted); }
+dl.readouts dd { margin: 0; font-family: var(--font-num); font-size: 12px; text-align: right; font-variant-numeric: tabular-nums; }
+input:focus-visible, select:focus-visible, button:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.err { position: fixed; inset: auto 16px 16px 16px; color: #ffd1c2; font-family: var(--font-num); font-size: 12px; }
+@media (max-width: 640px) {
+  .panel { top: auto; bottom: calc(12px + env(safe-area-inset-bottom, 0px)); left: calc(12px + env(safe-area-inset-left, 0px)); right: calc(12px + env(safe-area-inset-right, 0px)); width: auto; max-width: none; max-height: 55%; }
+  .toggle-panel { display: inline-block; }
+  .panel.collapsed .group, .panel.collapsed .lede { display: none; }
+}
+</style>
+
+<canvas id="view" aria-label="Three bodies orbiting each other, with a slightly perturbed twin system"></canvas>
+
+<aside class="panel" id="panel">
+  <div class="panel-head">
+    <div>
+      <div class="eyebrow">Lynkeus · prototype · three-body</div>
+      <h1>Three-body chaos</h1>
+    </div>
+    <button class="toggle-panel" id="togglePanel" type="button">Hide</button>
+  </div>
+  <p class="lede">Two copies of the same system run side by side. The twin starts with one body nudged by a tiny distance. Watch how long they stay together.</p>
+
+  <div class="group">
+    <div class="group-title">Initial conditions</div>
+    <div class="presets" role="group" aria-label="Preset">
+      <button type="button" data-preset="pythagorean" aria-pressed="true">Pythagorean 3·4·5</button>
+      <button type="button" data-preset="figure8" aria-pressed="false">Figure-eight</button>
+      <button type="button" data-preset="lagrange" aria-pressed="false">Lagrange triangle</button>
+    </div>
+    <p class="preset-note" id="presetNote"></p>
+    <div class="ctl"><label for="perturb">Twin's initial nudge</label><output id="perturbOut"></output><input id="perturb" type="range" min="-10" max="-2" step="0.5" value="-7"></div>
+    <div class="ctl"><label for="speed">Simulation speed</label><output id="speedOut"></output><input id="speed" type="range" min="0.1" max="5" step="0.1" value="1.2"></div>
+    <div class="row">
+      <button class="btn" id="restart" type="button">Restart</button>
+      <button class="btn" id="play" type="button">Pause</button>
+      <label class="check"><input id="showTwin" type="checkbox" checked> Show twin</label>
+    </div>
+    <div class="legend">
+      <span><i style="background: var(--b1)"></i>body 1</span>
+      <span><i style="background: var(--b2)"></i>body 2</span>
+      <span><i style="background: var(--b3)"></i>body 3</span>
+      <span><i class="twin"></i>twin</span>
+    </div>
+  </div>
+
+  <div class="group">
+    <div class="group-title">How fast the twins diverge</div>
+    <canvas id="chart" aria-label="Log of phase-space separation between the two systems over time"></canvas>
+    <dl class="readouts">
+      <dt>Time</dt><dd id="roTime"></dd>
+      <dt>Separation (phase space)</dt><dd id="roSep"></dd>
+      <dt>Lyapunov exponent (estimate)</dt><dd id="roLyap"></dd>
+      <dt>Energy error, main system</dt><dd id="roEnergy"></dd>
+      <dt>Integration steps / frame</dt><dd id="roSteps"></dd>
+    </dl>
+  </div>
+</aside>
+<div class="err" id="err" hidden></div>
+
+<script type="importmap">
+{ "imports": {
+  "three": "https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.js",
+  "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.170.0/examples/jsm/"
+} }
+</script>
+<script type="module">
+import * as THREE from "three";
+import { OrbitControls } from "three/addons/controls/OrbitControls.js";
+
+// === CONSTANTS ===
+const G = 1;                 // N-body units
+const SOFTENING2 = 1e-12;    // length², prevents division by zero only
+const ETA = 0.0016;          // step-size factor
+const STEP_BUDGET = 20000;   // max integration steps per frame; close encounters play in slow motion instead of freezing the page
+const PRESETS = {
+  pythagorean: {
+    note: "Masses 3, 4 and 5 start at rest on the corners of a 3-4-5 right triangle. After a long dance, one body is flung out and the other two leave as a binary.",
+    masses: [3, 4, 5],
+    pos: [[1, 3], [-2, -1], [1, -1]],
+    vel: [[0, 0], [0, 0], [0, 0]],
+    view: 9,
+  },
+  figure8: {
+    note: "Three equal masses chase each other along one figure-eight. This orbit is stable, so the twin stays close for a very long time.",
+    masses: [1, 1, 1],
+    pos: [[0.97000436, -0.24308753], [-0.97000436, 0.24308753], [0, 0]],
+    vel: [[0.466203685, 0.43236573], [0.466203685, 0.43236573], [-0.93240737, -0.86473146]],
+    view: 2.4,
+  },
+  lagrange: {
+    note: "Equal masses rotating as a rigid equilateral triangle: an exact solution, but unstable. Any nudge grows until the triangle breaks apart.",
+    masses: [1, 1, 1],
+    ...lagrangeTriangle(1, 1),
+    view: 3,
+  },
+};
+
+// === SIM ===
+// Pure functions over flat buffers: state = [x, y, z, vx, vy, vz] per body.
+function lagrangeTriangle(m, r) {
+  const omega = Math.sqrt((G * m) / (Math.sqrt(3) * r ** 3)); // ω² = G·3m / s³ with side s = r√3
+  const pos = [], vel = [];
+  for (let k = 0; k < 3; k++) {
+    const a = Math.PI / 2 + (k * 2 * Math.PI) / 3;
+    pos.push([r * Math.cos(a), r * Math.sin(a)]);
+    vel.push([-omega * r * Math.sin(a), omega * r * Math.cos(a)]);
+  }
+  return { pos, vel };
+}
+
+function makeState(preset) {
+  const n = preset.masses.length, s = new Float64Array(n * 6);
+  for (let i = 0; i < n; i++) {
+    s[i * 6] = preset.pos[i][0]; s[i * 6 + 1] = preset.pos[i][1];
+    s[i * 6 + 3] = preset.vel[i][0]; s[i * 6 + 4] = preset.vel[i][1];
+  }
+  return s;
+}
+
+function computeAccel(s, m, acc) {
+  const n = m.length;
+  acc.fill(0);
+  for (let i = 0; i < n; i++) {
+    for (let j = i + 1; j < n; j++) {
+      const dx = s[j * 6] - s[i * 6], dy = s[j * 6 + 1] - s[i * 6 + 1], dz = s[j * 6 + 2] - s[i * 6 + 2];
+      const r2 = dx * dx + dy * dy + dz * dz + SOFTENING2;
+      const inv = G / (r2 * Math.sqrt(r2));
+      acc[i * 3] += m[j] * dx * inv; acc[i * 3 + 1] += m[j] * dy * inv; acc[i * 3 + 2] += m[j] * dz * inv;
+      acc[j * 3] -= m[i] * dx * inv; acc[j * 3 + 1] -= m[i] * dy * inv; acc[j * 3 + 2] -= m[i] * dz * inv;
+    }
+  }
+}
+
+// Kick-drift-kick leapfrog. `acc` must hold the acceleration at the current state and is updated.
+function leapfrogStep(s, m, acc, dt) {
+  const n = m.length;
+  for (let i = 0; i < n; i++) for (let k = 0; k < 3; k++) s[i * 6 + 3 + k] += 0.5 * dt * acc[i * 3 + k];
+  for (let i = 0; i < n; i++) for (let k = 0; k < 3; k++) s[i * 6 + k] += dt * s[i * 6 + 3 + k];
+  computeAccel(s, m, acc);
+  for (let i = 0; i < n; i++) for (let k = 0; k < 3; k++) s[i * 6 + 3 + k] += 0.5 * dt * acc[i * 3 + k];
+}
+
+// Shortest dynamical timescale over all pairs: free-fall sqrt(r³/GM) and crossing r/v.
+function minTimescale(s, m) {
+  const n = m.length;
+  let t = Infinity;
+  for (let i = 0; i < n; i++) {
+    for (let j = i + 1; j < n; j++) {
+      const dx = s[j * 6] - s[i * 6], dy = s[j * 6 + 1] - s[i * 6 + 1], dz = s[j * 6 + 2] - s[i * 6 + 2];
+      const dvx = s[j * 6 + 3] - s[i * 6 + 3], dvy = s[j * 6 + 4] - s[i * 6 + 4], dvz = s[j * 6 + 5] - s[i * 6 + 5];
+      const r = Math.sqrt(dx * dx + dy * dy + dz * dz), v = Math.sqrt(dvx * dvx + dvy * dvy + dvz * dvz) + 1e-12;
+      t = Math.min(t, Math.sqrt(r ** 3 / (G * (m[i] + m[j]))), r / v);
+    }
+  }
+  return t;
+}
+
+function totalEnergy(s, m) {
+  const n = m.length;
+  let e = 0;
+  for (let i = 0; i < n; i++) {
+    const vx = s[i * 6 + 3], vy = s[i * 6 + 4], vz = s[i * 6 + 5];
+    e += 0.5 * m[i] * (vx * vx + vy * vy + vz * vz);
+    for (let j = i + 1; j < n; j++) {
+      const dx = s[j * 6] - s[i * 6], dy = s[j * 6 + 1] - s[i * 6 + 1], dz = s[j * 6 + 2] - s[i * 6 + 2];
+      e -= (G * m[i] * m[j]) / Math.sqrt(dx * dx + dy * dy + dz * dz);
+    }
+  }
+  return e;
+}
+
+function phaseDistance(a, b) {
+  let d = 0;
+  for (let i = 0; i < a.length; i++) { const x = a[i] - b[i]; d += x * x; }
+  return Math.sqrt(d);
+}
+
+// Advance both systems by `target` time units with a shared adaptive step. Returns steps taken.
+function advance(sys, target) {
+  let done = 0, steps = 0;
+  while (done < target && steps < STEP_BUDGET) {
+    const dt = Math.min(ETA * Math.min(minTimescale(sys.a, sys.m), minTimescale(sys.b, sys.m)), target - done);
+    leapfrogStep(sys.a, sys.m, sys.accA, dt);
+    leapfrogStep(sys.b, sys.m, sys.accB, dt);
+    done += dt; steps++;
+  }
+  sys.t += done;
+  return steps;
+}
+
+function createSystem(presetId, nudge) {
+  const p = PRESETS[presetId];
+  const m = Float64Array.from(p.masses);
+  const a = makeState(p), b = makeState(p);
+  b[0] += nudge; // twin: body 1 moved along x
+  const sys = { m, a, b, accA: new Float64Array(m.length * 3), accB: new Float64Array(m.length * 3), t: 0 };
+  computeAccel(a, m, sys.accA);
+  computeAccel(b, m, sys.accB);
+  sys.e0 = totalEnergy(a, m);
+  sys.d0 = phaseDistance(a, b);
+  return sys;
+}
+
+// === RENDER ===
+const TRAIL = 1800;
+const COLORS = [new THREE.Color("#ff5c8a"), new THREE.Color("#5ce1ff"), new THREE.Color("#c9ff5c")];
+const R = {};
+
+function spriteTexture(ring) {
+  const cv = document.createElement("canvas"); cv.width = cv.height = 128;
+  const ctx = cv.getContext("2d");
+  if (ring) {
+    ctx.strokeStyle = "rgba(255,255,255,0.95)"; ctx.lineWidth = 9;
+    ctx.beginPath(); ctx.arc(64, 64, 40, 0, Math.PI * 2); ctx.stroke();
+  } else {
+    const g = ctx.createRadialGradient(64, 64, 0, 64, 64, 64);
+    g.addColorStop(0, "rgba(255,255,255,1)"); g.addColorStop(0.18, "rgba(255,255,255,0.9)");
+    g.addColorStop(0.4, "rgba(255,255,255,0.25)"); g.addColorStop(1, "rgba(255,255,255,0)");
+    ctx.fillStyle = g; ctx.fillRect(0, 0, 128, 128);
+  }
+  return new THREE.CanvasTexture(cv);
+}
+
+// Trail colours fade from dark (oldest) to full (newest); with additive blending dark means invisible.
+function fillTrailColors(t, n) {
+  const c = t.col, den = Math.max(1, n - 1);
+  for (let i = 0; i < n; i++) {
+    const f = Math.pow(i / den, 1.6) * t.strength;
+    c[i * 3] = t.color.r * f; c[i * 3 + 1] = t.color.g * f; c[i * 3 + 2] = t.color.b * f;
+  }
+  t.line.geometry.attributes.color.needsUpdate = true;
+}
+
+function makeTrail(color, strength) {
+  const pos = new Float32Array(TRAIL * 3), col = new Float32Array(TRAIL * 3);
+  const g = new THREE.BufferGeometry();
+  g.setAttribute("position", new THREE.BufferAttribute(pos, 3));
+  g.setAttribute("color", new THREE.BufferAttribute(col, 3));
+  g.setDrawRange(0, 0);
+  const line = new THREE.Line(g, new THREE.LineBasicMaterial({ vertexColors: true, blending: THREE.AdditiveBlending, transparent: true, depthWrite: false }));
+  line.frustumCulled = false;
+  return { line, pos, col, color, strength, count: 0 };
+}
+
+function initRender(canvas) {
+  R.renderer = new THREE.WebGLRenderer({ canvas, antialias: true });
+  R.renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+  R.scene = new THREE.Scene();
+  R.camera = new THREE.PerspectiveCamera(40, 1, 0.01, 2000);
+  R.controls = new OrbitControls(R.camera, canvas);
+  R.controls.enableDamping = true;
+  R.controls.enablePan = false;
+  R.controls.enableZoom = false; // distance is auto-framed to keep the system in view
+  R.dot = spriteTexture(false);
+  R.ring = spriteTexture(true);
+  R.bodies = []; R.twins = []; R.trails = []; R.twinTrails = [];
+  for (let i = 0; i < 3; i++) {
+    const s = new THREE.Sprite(new THREE.SpriteMaterial({ map: R.dot, color: COLORS[i], blending: THREE.AdditiveBlending, depthWrite: false }));
+    const t = new THREE.Sprite(new THREE.SpriteMaterial({ map: R.ring, color: COLORS[i], transparent: true, opacity: 0.75, depthWrite: false }));
+    R.scene.add(s, t); R.bodies.push(s); R.twins.push(t);
+    const tr = makeTrail(COLORS[i], 1.0), tt = makeTrail(COLORS[i], 0.35);
+    R.scene.add(tr.line, tt.line); R.trails.push(tr); R.twinTrails.push(tt);
+  }
+  // faint reference grid in the orbital plane (the simulation's x-y plane is drawn as three's x-z plane)
+  const grid = new THREE.PolarGridHelper(12, 12, 8, 96, 0x1d2233, 0x151925);
+  R.scene.add(grid);
+}
+
+function resetTrails() { for (const t of [...R.trails, ...R.twinTrails]) { t.count = 0; t.line.geometry.setDrawRange(0, 0); } }
+
+function pushTrail(t, x, y, z) {
+  const p = t.pos;
+  if (t.count > 0) {
+    const k = (t.count - 1) * 3, dx = p[k] - x, dy = p[k + 1] - y, dz = p[k + 2] - z;
+    if (dx * dx + dy * dy + dz * dz < 1e-6) return;
+  }
+  if (t.count < TRAIL) { p[t.count * 3] = x; p[t.count * 3 + 1] = y; p[t.count * 3 + 2] = z; t.count++; fillTrailColors(t, t.count); }
+  else { p.copyWithin(0, 3); p[(TRAIL - 1) * 3] = x; p[(TRAIL - 1) * 3 + 1] = y; p[(TRAIL - 1) * 3 + 2] = z; }
+  t.line.geometry.attributes.position.needsUpdate = true;
+  t.line.geometry.setDrawRange(0, t.count);
+}
+
+function drawBodies(sys, showTwin, viewScale) {
+  for (let i = 0; i < 3; i++) {
+    // sim (x, y) plane → three (x, -z) plane, y up
+    const ax = sys.a[i * 6], ay = sys.a[i * 6 + 1], bx = sys.b[i * 6], by = sys.b[i * 6 + 1];
+    const size = viewScale * 0.06 * Math.cbrt(sys.m[i]);
+    R.bodies[i].position.set(ax, 0, -ay); R.bodies[i].scale.setScalar(size * 2.2);
+    R.twins[i].position.set(bx, 0, -by); R.twins[i].scale.setScalar(size * 1.6);
+    R.twins[i].visible = showTwin; R.twinTrails[i].line.visible = showTwin;
+    pushTrail(R.trails[i], ax, 0, -ay);
+    pushTrail(R.twinTrails[i], bx, 0, -by);
+  }
+}
+
+function resize() {
+  const w = window.innerWidth, h = window.innerHeight;
+  R.renderer.setSize(w, h, false);
+  R.camera.aspect = w / h;
+  R.camera.updateProjectionMatrix();
+}
+
+// === UI ===
+const $ = (id) => document.getElementById(id);
+const state = { preset: "pythagorean", nudgeLog: -7, speed: 1.2, playing: true, showTwin: true, history: [], lyap: null };
+let sys;
+
+function restart() {
+  sys = createSystem(state.preset, Math.pow(10, state.nudgeLog));
+  state.history = [];
+  state.lyap = null;
+  resetTrails();
+  state.viewTarget = PRESETS[state.preset].view;
+  R.camera.position.set(0, state.viewTarget * 2.6, state.viewTarget * 1.5);
+  $("presetNote").textContent = PRESETS[state.preset].note;
+}
+
+function drawChart() {
+  const cv = $("chart"), dpr = Math.min(window.devicePixelRatio, 2);
+  const w = cv.clientWidth, h = cv.clientHeight;
+  if (cv.width !== Math.round(w * dpr)) { cv.width = Math.round(w * dpr); cv.height = Math.round(h * dpr); }
+  const ctx = cv.getContext("2d");
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  ctx.clearRect(0, 0, w, h);
+  const css = getComputedStyle(document.documentElement);
+  const muted = css.getPropertyValue("--muted").trim(), accent = css.getPropertyValue("--accent").trim(), line = css.getPropertyValue("--line").trim();
+  const padL = 30, padB = 16, padT = 6, padR = 6;
+  const yMin = -11, yMax = 2;
+  const tMax = Math.max(10, sys.t * 1.05);
+  const X = (t) => padL + (t / tMax) * (w - padL - padR);
+  const Y = (v) => padT + (1 - (v - yMin) / (yMax - yMin)) * (h - padT - padB);
+  ctx.font = "10px " + css.getPropertyValue("--font-num");
+  ctx.fillStyle = muted; ctx.strokeStyle = line; ctx.lineWidth = 1;
+  for (const v of [-10, -6, -2, 2]) {
+    ctx.beginPath(); ctx.moveTo(padL, Y(v)); ctx.lineTo(w - padR, Y(v)); ctx.stroke();
+    ctx.fillText("1e" + v, 2, Y(v) + 3);
+  }
+  ctx.fillText("t = " + tMax.toFixed(0), w - padR - 40, h - 3);
+  ctx.fillText("0", padL, h - 3);
+  if (state.history.length > 1) {
+    ctx.strokeStyle = accent; ctx.lineWidth = 1.5; ctx.beginPath();
+    state.history.forEach(([t, v], i) => { const y = Y(Math.max(yMin, Math.min(yMax, v))); i ? ctx.lineTo(X(t), y) : ctx.moveTo(X(t), y); });
+    ctx.stroke();
+  }
+}
+
+function initUI() {
+  document.querySelectorAll("[data-preset]").forEach((btn) => btn.addEventListener("click", () => {
+    state.preset = btn.dataset.preset;
+    document.querySelectorAll("[data-preset]").forEach((b) => b.setAttribute("aria-pressed", String(b === btn)));
+    restart();
+  }));
+  const perturb = $("perturb");
+  const syncPerturb = () => { state.nudgeLog = parseFloat(perturb.value); $("perturbOut").textContent = "1e" + state.nudgeLog; };
+  perturb.addEventListener("input", syncPerturb);
+  perturb.addEventListener("change", restart);
+  syncPerturb();
+  const speed = $("speed");
+  const syncSpeed = () => { state.speed = parseFloat(speed.value); $("speedOut").textContent = state.speed.toFixed(1) + " t/s"; };
+  speed.addEventListener("input", syncSpeed); syncSpeed();
+  $("restart").addEventListener("click", restart);
+  $("play").addEventListener("click", () => { state.playing = !state.playing; $("play").textContent = state.playing ? "Pause" : "Play"; });
+  $("showTwin").addEventListener("change", (e) => { state.showTwin = e.target.checked; });
+  const panel = $("panel");
+  $("togglePanel").addEventListener("click", () => {
+    panel.classList.toggle("collapsed");
+    $("togglePanel").textContent = panel.classList.contains("collapsed") ? "Controls" : "Hide";
+  });
+  if (window.matchMedia("(max-width: 640px)").matches) { panel.classList.add("collapsed"); $("togglePanel").textContent = "Controls"; }
+}
+
+function updateReadouts(steps) {
+  const d = phaseDistance(sys.a, sys.b);
+  $("roTime").textContent = sys.t.toFixed(2);
+  $("roSep").textContent = d.toExponential(2);
+  const de = Math.abs((totalEnergy(sys.a, sys.m) - sys.e0) / sys.e0);
+  $("roEnergy").textContent = de.toExponential(1);
+  $("roSteps").textContent = String(steps);
+  // λ ≈ ln(d/d0)/t while the separation is still small (linear regime)
+  if (sys.t > 1 && d < 0.05) state.lyap = Math.log(d / sys.d0) / sys.t;
+  $("roLyap").textContent = state.lyap == null ? "—" : state.lyap.toFixed(3) + " per t";
+}
+
+// === BOOT ===
+function boot() {
+  try { initRender($("view")); } catch (err) { $("err").hidden = false; $("err").textContent = "WebGL is not available in this browser."; return; }
+  initUI();
+  restart();
+  resize();
+  window.addEventListener("resize", resize);
+  let last = performance.now(), uiClock = 0, steps = 0, viewScale = PRESETS[state.preset].view;
+  function frame(now) {
+    const dt = Math.min(0.05, (now - last) / 1000);
+    last = now;
+    if (state.playing) {
+      steps = advance(sys, dt * state.speed);
+      const d = phaseDistance(sys.a, sys.b);
+      const h = state.history;
+      if (!h.length || sys.t - h[h.length - 1][0] > 0.02) h.push([sys.t, Math.log10(Math.max(d, 1e-16))]);
+      if (h.length > 4000) h.splice(0, h.length - 4000);
+    }
+    // keep the main system in view: frame the bodies' spread, eased
+    let spread = 0;
+    for (let i = 0; i < 3; i++) spread = Math.max(spread, Math.hypot(sys.a[i * 6], sys.a[i * 6 + 1]));
+    const want = Math.min(Math.max(PRESETS[state.preset].view, spread * 1.25), 60);
+    viewScale += (want - viewScale) * Math.min(1, dt * 1.5);
+    const camLen = R.camera.position.length(), wantLen = viewScale * 3;
+    R.camera.position.setLength(camLen + (wantLen - camLen) * Math.min(1, dt * 1.5));
+    drawBodies(sys, state.showTwin, viewScale);
+    R.controls.update();
+    R.renderer.render(R.scene, R.camera);
+    uiClock += dt;
+    if (uiClock > 0.15) { uiClock = 0; updateReadouts(steps); drawChart(); }
+    requestAnimationFrame(frame);
+  }
+  requestAnimationFrame(frame);
+}
+boot();
+</script>
