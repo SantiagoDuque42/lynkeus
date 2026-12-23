@@ -23,3 +23,13 @@ Thumbs.db
 .claude/settings.local.json
 .claude/worktrees/
 CLAUDE.local.md
+
+# logs
+*.log
+
+# local overrides and editors
+*.local
+.idea/
+.vscode/*
+!.vscode/extensions.json
+*.sw?
